@@ -36,6 +36,8 @@ import {
   DaemonUnavailableError,
   PagingClientError,
   RpcResponseError,
+  RpcTimeoutError,
+  SourceProjectionLoadingError,
   requestVariableCollection,
   type ReconcilerRpcClient,
   type RpcSessionRow,
@@ -87,6 +89,7 @@ export interface CliDependencies {
   stderr: (line: string) => void
   interactive?: InteractiveTerminal
   onLaunch?: (info: LaunchInfo) => void
+  signal?: AbortSignal
 }
 
 export interface InteractiveTerminal {
@@ -133,8 +136,21 @@ async function listRows(
 }
 
 function dataFailure(error: unknown, dependencies: CliDependencies): number | undefined {
+  if ((error instanceof Error || error instanceof DOMException) && error.name === "AbortError") return 0
+  if (error instanceof SourceProjectionLoadingError) {
+    dependencies.stderr(`sessions-track: ${error.message}\n`)
+    return 1
+  }
+  if (error instanceof RpcResponseError && error.code === "SOURCE_PROJECTION_EXPIRED") {
+    dependencies.stderr("sessions-track: saved activity preparation expired; retry\n")
+    return 1
+  }
   if (error instanceof RpcResponseError && error.code === "TITLE_SOURCE_UNAVAILABLE") {
     dependencies.stderr("OpenCode title source is unavailable\n")
+    return 1
+  }
+  if (error instanceof RpcTimeoutError) {
+    dependencies.stderr("sessions-track: reconciler request timed out\n")
     return 1
   }
   if (error instanceof DaemonUnavailableError) {
@@ -156,6 +172,7 @@ async function runInteractive(
   if (!terminal) throw new Error("interactive terminal is unavailable")
   const activeTerminal = terminal
   let rows = sortSessionsForDisplay(await listRows(dependencies.rpc, filterProject))
+  dependencies.signal?.throwIfAborted()
   if (rows.length === 0) {
     dependencies.stdout(`${C.dim}No tracked sessions found.${C.reset}\n`)
     if (filterProject) {
@@ -303,6 +320,7 @@ async function runInteractive(
   try {
     render()
     for await (const key of activeTerminal.input) {
+      dependencies.signal?.throwIfAborted()
       if (pending) {
         if (key === "y" || key === "Y" || key === "\r" || key === "\n") break
         pending = undefined
@@ -525,11 +543,13 @@ async function runInteractive(
     activeTerminal.exit()
   }
 
+  dependencies.signal?.throwIfAborted()
   if (!pending) return 0
   const prepared = await dependencies.rpc.request<{ session_id: string; cwd: string; profile: string }>(
     "prepare_launch",
     { session_id: pending.sessionId, cwd: pending.cwd },
   )
+  dependencies.signal?.throwIfAborted()
   dependencies.onLaunch?.({
     sessionId: prepared.session_id,
     cwd: prepared.cwd,
@@ -557,6 +577,7 @@ async function runStatusCommand(
   }
 
   const rows = await requestVariableCollection<RpcSessionRow>(dependencies.rpc, "match_prefix", { prefix: sessionIdPrefix })
+  dependencies.signal?.throwIfAborted()
   if (rows.length === 0) {
     dependencies.stderr(`${C.yellow}No session found matching: ${sessionIdPrefix}${C.reset}\n`)
     return 1
@@ -573,6 +594,7 @@ async function runStatusCommand(
     session_id: session.session_id,
     status,
   })
+  dependencies.signal?.throwIfAborted()
   dependencies.stdout(
     `${statusBadge(status)} ${session.title || "(untitled)"} ${C.dim}${session.session_id.substring(0, 16)}${C.reset}\n`,
   )
@@ -581,6 +603,7 @@ async function runStatusCommand(
 
 export async function runCli(args: string[], dependencies: CliDependencies): Promise<number> {
   try {
+    dependencies.signal?.throwIfAborted()
     if (isHelp(args)) {
       dependencies.stdout(renderCliHelp())
       return 0
@@ -613,11 +636,138 @@ export async function runCli(args: string[], dependencies: CliDependencies): Pro
       return await runInteractive(dependencies, filterProject)
     }
 
-    dependencies.stdout(renderList(sortSessionsForDisplay(await listRows(dependencies.rpc, filterProject)), filterProject))
+    const rows = sortSessionsForDisplay(await listRows(dependencies.rpc, filterProject))
+    dependencies.signal?.throwIfAborted()
+    dependencies.stdout(renderList(rows, filterProject))
     return 0
   } catch (error) {
+    if (dependencies.signal?.aborted) return 0
     const code = dataFailure(error, dependencies)
     if (code !== undefined) return code
     throw error
   }
+}
+
+export interface CliProcessIO {
+  stdin: Pick<NodeJS.ReadableStream, "on" | "off" | "resume" | "pause"> & { setRawMode: (active: boolean) => unknown }
+  stdout: { write: (line: string) => unknown; rows?: number }
+  stderr: { write: (line: string) => unknown; isTTY?: boolean }
+  cwd: () => string
+  onLaunch?: (info: LaunchInfo) => void
+  /** Register a process signal and return its listener cleanup; omitted in pure callers. */
+  onSignal?: (signal: "SIGINT" | "SIGTERM", handler: () => void) => () => void
+}
+
+/** Owns CLI-only progress and input/signal cleanup; the shared transport stays silent. */
+export async function runCliProcess(
+  args: string[],
+  io: CliProcessIO,
+  createRpc: (hooks: { signal: AbortSignal; onProjectionPending: (active: boolean) => void }) => ReconcilerRpcClient,
+): Promise<number> {
+  const controller = new AbortController()
+  const maxQueuedBytes = 16 * 1_024
+  const chunks: Array<{ key: string; bytes: number }> = []
+  let queuedBytes = 0
+  let wake: (() => void) | undefined
+  let ended = false
+  let inputError: Error | undefined
+  let entered = false
+  let loading = false
+  const notify = () => { wake?.(); wake = undefined }
+  const cancel = () => {
+    chunks.length = 0
+    queuedBytes = 0
+    controller.abort()
+    notify()
+  }
+  const data = (chunk: Buffer | string) => {
+    if (ended || controller.signal.aborted) return
+    // The consumer may be awaiting RPC, so cancellation cannot wait for its next input read.
+    if (chunk.includes("\x03")) { cancel(); return }
+    const bytes = Buffer.byteLength(chunk)
+    if (bytes === 0) return
+    if (bytes > maxQueuedBytes - queuedBytes) {
+      error(new Error(`input buffer exceeded ${maxQueuedBytes} bytes; aborting`))
+      return
+    }
+    chunks.push({ key: chunk.toString(), bytes })
+    queuedBytes += bytes
+    notify()
+  }
+  const end = () => { ended = true; notify() }
+  const error = (cause: Error) => {
+    if (!entered || controller.signal.aborted) return
+    inputError = cause
+    cancel()
+    io.stdin.pause()
+  }
+  const showLoading = (active: boolean) => {
+    if (!io.stderr.isTTY || loading === active) return
+    loading = active
+    io.stderr.write(`\r${ansi.clearLine}${active ? "Loading saved activity..." : ""}`)
+  }
+  const terminal: InteractiveTerminal = {
+    input: (async function* () {
+      while (!controller.signal.aborted) {
+        const chunk = chunks.shift()
+        if (chunk !== undefined) {
+          queuedBytes -= chunk.bytes
+          yield chunk.key
+        } else if (ended) return
+        else await new Promise<void>((resolve) => { wake = resolve })
+      }
+    })(),
+    rows: io.stdout.rows || 24,
+    enter: () => {
+      entered = true
+      io.stdout.write("\x1b[?1049h")
+      io.stdin.on("data", data)
+      io.stdin.on("end", end)
+      io.stdin.on("error", error)
+      io.stdin.setRawMode(true)
+      io.stdin.resume()
+      io.stdout.write(ansi.hideCursor)
+    },
+    exit: () => {
+      if (!entered) return
+      entered = false
+      io.stdout.write(ansi.showCursor)
+      io.stdout.write("\x1b[?1049l")
+      io.stdin.setRawMode(false)
+      io.stdin.pause()
+      io.stdin.off("data", data)
+      io.stdin.off("end", end)
+      io.stdin.off("error", error)
+    },
+  }
+  const unsubscribe: Array<() => void> = []
+  let code = 0
+  try {
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      const off = io.onSignal?.(signal, cancel)
+      if (off) unsubscribe.push(off)
+    }
+    code = await runCli(args, {
+      rpc: createRpc({ signal: controller.signal, onProjectionPending: showLoading }),
+      signal: controller.signal,
+      cwd: io.cwd,
+      stdout: (line) => io.stdout.write(line),
+      stderr: (line) => io.stderr.write(line),
+      interactive: terminal,
+      onLaunch: io.onLaunch,
+    })
+  } finally {
+    showLoading(false)
+    terminal.exit()
+    ended = true
+    chunks.length = 0
+    queuedBytes = 0
+    notify()
+    for (const off of unsubscribe) off()
+  }
+  if (inputError) {
+    io.stderr.write(`sessions-track: ${inputError.message}\n`)
+    return 1
+  }
+  return code
 }

@@ -104,6 +104,9 @@ fn create_opencode(path: &Path) {
               );",
         )
         .unwrap();
+    database
+        .execute_batch(include_str!("fixtures/activity-schema.sql"))
+        .unwrap();
 }
 
 fn schema_version(path: &Path) -> i64 {

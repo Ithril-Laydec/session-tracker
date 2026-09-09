@@ -110,6 +110,9 @@ fn create_title_source(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let database = create_parent_source(path);
     database
+        .execute_batch(include_str!("fixtures/activity-schema.sql"))
+        .unwrap();
+    database
         .execute(
             "INSERT INTO session VALUES ('ses-root',NULL,'/project','Source title',0,5,6)",
             [],
@@ -961,6 +964,8 @@ fn status_sees_accepted_rejected_and_dropped_counters_from_the_publisher_bridge(
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "status".into(),
                 operation: RpcOperation::Status {},
                 reply: reply_sender,
@@ -1012,6 +1017,8 @@ fn status_sees_accepted_rejected_and_dropped_counters_from_the_publisher_bridge(
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "status-after-bridge".into(),
                 operation: RpcOperation::Status {},
                 reply: reply_sender,
@@ -1639,6 +1646,7 @@ async fn managed_daemon_ignores_publisher_disconnect_without_reply_noise() {
 
     assert!(later.ok);
     assert!(status.ok);
+    assert_eq!(status.data["capabilities"]["source_projection_v1"], true);
     assert_eq!(status.data["ipc_reply_failures"], 0);
 
     shutdown.send(()).unwrap();
@@ -1847,6 +1855,8 @@ fn status_surfaces_measured_snapshot_bridge_drop_and_collector_failure_metrics()
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "request".into(),
                 operation: RpcOperation::Status {},
                 reply: sender,

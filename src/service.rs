@@ -4,7 +4,7 @@ use std::{
     path::Path,
     process::Command as ProcessCommand,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc, Arc,
     },
     thread,
@@ -17,7 +17,10 @@ use tokio::{
 };
 
 use crate::{
-    actor::{Actor, ActorError, Command, OpenCodeSessionTitleResolver, RuntimeMetrics, Timestamp},
+    actor::{
+        Actor, ActorError, Command, LeasedSourceJob, OpenCodeSessionTitleResolver, RuntimeMetrics,
+        Timestamp,
+    },
     collectors::{
         proc::{AdapterError, LinuxProc},
         CollectorOutcome, CommandOutput, CommandRunner, LivenessCollector,
@@ -27,13 +30,19 @@ use crate::{
     ipc::{IpcConfig, IpcServer},
     rpc::{ReplyEnvelope, RpcRequest},
     snapshot::write_atomic,
+    source::{CachedSourceReader, SourceReader},
     store::{Store, StoreError},
 };
 
 pub const ACTOR_QUEUE_CAPACITY: usize = 1_024;
+const SOURCE_QUEUE_CAPACITY: usize = 4;
 const RPC_RESPONSE_DEADLINE: Duration = Duration::from_secs(2);
 const SNAPSHOT_RETRY_SECONDS: [u64; 3] = [1, 2, 5];
 const SNAPSHOT_RETRY_SUSTAINED_SECONDS: u64 = 60;
+
+#[cfg(test)]
+#[path = "../tests/service/worker.rs"]
+mod worker_tests;
 
 pub trait SnapshotWriter {
     fn write(&mut self, path: &Path, snapshot: &crate::snapshot::Snapshot) -> io::Result<()>;
@@ -414,6 +423,110 @@ where
     write_snapshot(&mut actor, &mut snapshots, snapshot_path, clock.now())
 }
 
+pub async fn run_until_shutdown_with_source_reader<C, F>(
+    actor: Actor,
+    sender: CommandSender,
+    receiver: Receiver<Command>,
+    clock: &C,
+    snapshot_path: &Path,
+    reader: Box<dyn SourceReader>,
+    shutdown: F,
+) -> Result<(), ServiceError>
+where
+    C: Clock,
+    F: Future<Output = ()>,
+{
+    let (actor, mut worker) = spawn_source_worker(actor, &sender, reader)?;
+    drop(sender);
+    let result = run_until_shutdown(actor, receiver, clock, snapshot_path, shutdown).await;
+    worker.join()?;
+    result
+}
+
+struct SourceWorker {
+    thread: Option<thread::JoinHandle<()>>,
+    #[cfg(test)]
+    blocked: Arc<tokio::sync::Notify>,
+}
+
+impl SourceWorker {
+    fn join(&mut self) -> Result<(), ServiceError> {
+        if let Some(worker) = self.thread.take() {
+            worker
+                .join()
+                .map_err(|_| ServiceError::Worker(io::Error::other("source worker panicked")))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SourceWorker {
+    fn drop(&mut self) {
+        // The actor and its control receiver are dropped before this guard, also on cancellation.
+        let _ = self.join();
+    }
+}
+
+fn spawn_source_worker(
+    actor: Actor,
+    sender: &CommandSender,
+    mut reader: Box<dyn SourceReader>,
+) -> Result<(Actor, SourceWorker), ServiceError> {
+    let (jobs, mut receive) = mpsc::channel::<LeasedSourceJob>(SOURCE_QUEUE_CAPACITY);
+    let generation = Arc::new(AtomicU64::new(0));
+    let actor = actor.with_source_projection_worker(jobs, Arc::clone(&generation));
+    // An idle or busy source reader must not keep the actor's control channel alive.
+    let control = sender.sender.downgrade();
+    let runtime = tokio::runtime::Handle::current();
+    #[cfg(test)]
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    #[cfg(test)]
+    let notify_blocked = Arc::clone(&blocked);
+    let worker = thread::Builder::new()
+        .name("source-projection".into())
+        .spawn(move || {
+            while let Some((job, lease)) = receive.blocking_recv() {
+                if job.cancelled.load(Ordering::Acquire) {
+                    continue;
+                }
+                let result = reader.resolve(&job.session_ids, Arc::clone(&job.cancelled));
+                generation.store(reader.generation(), Ordering::Release);
+                let Some(control) = control.upgrade() else {
+                    break;
+                };
+                let send = control.send(Command::SourceProjectionFinished {
+                    ticket: job.ticket,
+                    result,
+                    lease,
+                    cancelled: job.cancelled,
+                });
+                #[cfg(test)]
+                let mut send = std::pin::pin!(send);
+                #[cfg(test)]
+                let send = std::future::poll_fn(|cx| {
+                    let result = send.as_mut().poll(cx);
+                    if result.is_pending() {
+                        notify_blocked.notify_one();
+                    }
+                    result
+                });
+                // Synchronously await reliable delivery on the worker, never on the actor.
+                if runtime.block_on(send).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(ServiceError::Startup)?;
+    Ok((
+        actor,
+        SourceWorker {
+            thread: Some(worker),
+            #[cfg(test)]
+            blocked,
+        },
+    ))
+}
+
 async fn run_until_shutdown_with_liveness<C, L, F>(
     mut actor: Actor,
     mut receiver: Receiver<Command>,
@@ -464,6 +577,7 @@ where
             },
         }
     }
+    actor.cancel_source_projections();
     Ok(actor)
 }
 
@@ -564,13 +678,18 @@ where
         store,
         fresh_generation(),
         metrics.clone(),
-        OpenCodeSessionTitleResolver::new(opencode_path),
+        OpenCodeSessionTitleResolver::new(opencode_path.clone()),
     )
     .map_err(ServiceError::Actor)?;
     let (sender, receiver) = command_channel();
     let ipc = IpcServer::bind(IpcConfig::for_runtime(&config.runtime_dir))
         .map_err(ServiceError::Listener)?;
     ipc.set_nonblocking(true).map_err(ServiceError::Listener)?;
+    let (actor, mut worker) = spawn_source_worker(
+        actor,
+        &sender,
+        Box::new(CachedSourceReader::new(opencode_path)),
+    )?;
     let running = Arc::new(AtomicBool::new(true));
     let bridge = spawn_publisher_bridge(ipc, sender, Arc::clone(&running), metrics.clone());
     let result = run_until_shutdown_with_liveness(
@@ -582,7 +701,7 @@ where
         shutdown,
     )
     .await;
-    match result {
+    let result = match result {
         Ok(mut actor) => {
             finish_bridge(running, bridge)?;
             let mut snapshots = SnapshotPublisher::new(AtomicSnapshotWriter, metrics);
@@ -597,7 +716,9 @@ where
             finish_bridge(running, bridge)?;
             Err(error)
         }
-    }
+    };
+    worker.join()?;
+    result
 }
 
 #[cfg(unix)]
@@ -665,6 +786,8 @@ fn dispatch_rpc(sender: &CommandSender, request: RpcRequest) -> ReplyEnvelope {
     match sender.submit_request(Command::Rpc {
         request_id: request_id.clone(),
         operation: request.operation,
+        allow_source_pending: request.allow_source_pending,
+        allow_stale_activity: request.allow_stale_activity,
         reply: reply_sender,
     }) {
         QueueResult::Accepted => match reply_receiver.recv_timeout(RPC_RESPONSE_DEADLINE) {
@@ -719,6 +842,7 @@ pub enum ServiceError {
     Import(crate::import::ImportError),
     Listener(std::io::Error),
     Bridge(std::io::Error),
+    Worker(std::io::Error),
     Signal(std::io::Error),
     Task(tokio::task::JoinError),
 }

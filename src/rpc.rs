@@ -116,6 +116,24 @@ pub struct RpcRequest {
     pub request_id: String,
     #[serde(flatten)]
     pub operation: RpcOperation,
+    #[serde(
+        default,
+        deserialize_with = "pending_flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allow_source_pending: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "pending_flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allow_stale_activity: Option<bool>,
+}
+
+fn pending_flag<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -126,6 +144,9 @@ pub struct RpcRequest {
     deny_unknown_fields
 )]
 pub enum RpcOperation {
+    ProjectionResult {
+        ticket: String,
+    },
     List {
         project: Option<String>,
     },
@@ -193,6 +214,20 @@ pub enum RpcOperation {
     Status {},
 }
 
+impl RpcOperation {
+    pub fn is_source_collection_start(&self) -> bool {
+        matches!(
+            self,
+            Self::List { .. }
+                | Self::ListPriority { .. }
+                | Self::MatchPrefix { .. }
+                | Self::ListPage { cursor: None, .. }
+                | Self::ListPriorityPage { cursor: None, .. }
+                | Self::MatchPrefixPage { cursor: None, .. }
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentStatus {
@@ -217,8 +252,14 @@ impl RpcRequest {
         if !is_uuid_v4(&self.request_id) {
             return Err(ProtocolError::invalid("request_id must be a UUIDv4"));
         }
+        if self.allow_source_pending == Some(true) && self.allow_stale_activity == Some(true) {
+            return Err(ProtocolError::invalid(
+                "stale activity and precise pending are mutually exclusive",
+            ));
+        }
         let non_empty = |value: &str| !value.is_empty();
         let valid = match &self.operation {
+            RpcOperation::ProjectionResult { ticket } => is_uuid_v4(ticket),
             RpcOperation::List { .. }
             | RpcOperation::RestoreCandidates {}
             | RpcOperation::ActiveKittyTargets {}
@@ -270,6 +311,7 @@ pub struct SessionRow {
     pub profile: String,
     pub created_at_unix_ms: i64,
     pub updated_at_unix_ms: i64,
+    pub last_activity_at_unix_ms: Option<i64>,
     pub effective_state: Option<EffectiveState>,
     pub workspace: Option<u32>,
 }
@@ -355,6 +397,10 @@ pub struct StatusData {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StatusCapabilities {
     pub paging_v1: PagingV1Capabilities,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_projection_v1: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_activity_swr_v1: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

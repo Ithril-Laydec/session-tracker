@@ -55,6 +55,10 @@ fn rpc_request_decodes_every_consumer_operation_with_its_exact_args() {
         }))
         .unwrap();
         request.validate().unwrap();
+        assert_eq!(
+            request.operation.is_source_collection_start(),
+            matches!(op, "list" | "list_priority" | "match_prefix")
+        );
         assert_eq!(serde_json::to_value(request).unwrap()["op"], op);
     }
 
@@ -114,5 +118,89 @@ fn rpc_request_rejects_unknown_envelope_fields_and_malformed_operation_args() {
             decoded.map_or(true, |request| request.validate().is_err()),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn source_projection_wire_is_explicitly_opted_in_and_ticket_validated() {
+    let base = serde_json::json!({"v":1,"kind":"request","request_id":"550e8400-e29b-41d4-a716-446655440000","op":"list","args":{"project":null}});
+    let mut opted = base.clone();
+    opted["allow_source_pending"] = true.into();
+    let request: RpcRequest = serde_json::from_value(opted.clone()).unwrap();
+    request.validate().unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), opted);
+    opted["allow_source_pending"] = false.into();
+    assert_eq!(
+        serde_json::from_value::<RpcRequest>(opted.clone())
+            .unwrap()
+            .allow_source_pending,
+        Some(false)
+    );
+    let legacy: RpcRequest = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!(serde_json::to_value(legacy).unwrap(), base);
+    for invalid in [
+        serde_json::json!("true"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+        serde_json::json!([]),
+    ] {
+        opted["allow_source_pending"] = invalid;
+        assert!(serde_json::from_value::<RpcRequest>(opted.clone()).is_err());
+    }
+    let mut poll = base;
+    poll["op"] = "projection_result".into();
+    for (ticket, valid) in [
+        ("550e8400-e29b-41d4-a716-446655440000", true),
+        ("bad", false),
+        ("550e8400-e29b-11d4-a716-446655440000", false),
+    ] {
+        poll["args"] = serde_json::json!({"ticket":ticket});
+        let request: RpcRequest = serde_json::from_value(poll.clone()).unwrap();
+        assert_eq!(request.validate().is_ok(), valid);
+    }
+}
+
+#[test]
+fn only_initial_source_collection_pages_are_eligible() {
+    for (op, args) in [
+        ("list_page", serde_json::json!({"project":null})),
+        ("match_prefix_page", serde_json::json!({"prefix":"a"})),
+        (
+            "list_priority_page",
+            serde_json::json!({"project":null,"cwd":null}),
+        ),
+    ] {
+        for cursor in [
+            serde_json::Value::Null,
+            serde_json::json!("existing-cursor"),
+        ] {
+            let mut args = args.clone();
+            args["cursor"] = cursor.clone();
+            let operation: session_reconciler::rpc::RpcOperation =
+                serde_json::from_value(serde_json::json!({"op":op,"args":args})).unwrap();
+            assert_eq!(operation.is_source_collection_start(), cursor.is_null());
+        }
+    }
+}
+
+#[test]
+fn stale_activity_is_explicit_and_cannot_conflict_with_precise_pending() {
+    let mut value = serde_json::json!({"v":1,"kind":"request","request_id":"550e8400-e29b-41d4-a716-446655440000","op":"list","args":{"project":null},"allow_stale_activity":true});
+    let request: RpcRequest = serde_json::from_value(value.clone()).unwrap();
+    request.validate().unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), value);
+    value["allow_source_pending"] = true.into();
+    assert!(serde_json::from_value::<RpcRequest>(value.clone())
+        .unwrap()
+        .validate()
+        .is_err());
+    value["allow_source_pending"] = false.into();
+    for invalid in [
+        serde_json::Value::Null,
+        serde_json::json!(1),
+        serde_json::json!("true"),
+    ] {
+        value["allow_stale_activity"] = invalid;
+        assert!(serde_json::from_value::<RpcRequest>(value.clone()).is_err());
     }
 }

@@ -1,5 +1,6 @@
 import { createConnection } from "node:net"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 
 export type RpcSessionStatus = "open" | "closed" | "reopen" | "stash"
 
@@ -17,12 +18,22 @@ export interface RpcSessionRow {
   profile: string
   created_at_unix_ms: number
   updated_at_unix_ms: number
+  last_activity_at_unix_ms?: number | null
   effective_state: RpcEffectiveState
   workspace: number | null
 }
 
 export interface ReconcilerRpcClient {
-  request<T>(operation: string, args: Record<string, unknown>): Promise<T>
+  request<T>(operation: string, args: Record<string, unknown>, options?: RpcRequestOptions): Promise<T>
+}
+
+export interface RpcRequestOptions {
+  /** Use only after negotiating source_activity_swr_v1 === true; takes precedence over pending. */
+  allowStaleActivity?: boolean
+  /** Use only after negotiating source_projection_v1 === true; ignored for ineligible operations. */
+  allowSourcePending?: boolean
+  /** @internal Absolute milliseconds on the client's monotonic clock; set once per collection, not by callers. */
+  preparationDeadline?: number
 }
 
 export type VariableCollectionOperation =
@@ -51,6 +62,21 @@ export class DaemonUnavailableError extends Error {
   constructor() {
     super("reconciler daemon unavailable")
     this.name = "DaemonUnavailableError"
+  }
+}
+
+export class RpcTimeoutError extends DaemonUnavailableError {
+  constructor() {
+    super()
+    this.name = "RpcTimeoutError"
+    this.message = "reconciler request timed out"
+  }
+}
+
+export class SourceProjectionLoadingError extends Error {
+  constructor() {
+    super("saved activity is still loading; retry")
+    this.name = "SourceProjectionLoadingError"
   }
 }
 
@@ -152,6 +178,7 @@ async function collectPageSnapshot<T>(
   client: ReconcilerRpcClient,
   operation: VariableCollectionOperation,
   filters: Record<string, unknown>,
+  options: RpcRequestOptions,
 ): Promise<T[]> {
   const items: T[] = []
   const seenCursors = new Set<string>()
@@ -166,7 +193,7 @@ async function collectPageSnapshot<T>(
       ...filters,
       cursor,
       limit: PAGE_REQUEST_LIMIT,
-    }))
+    }, options))
     const total = expectedTotal ?? page.total
     if (expectedTotal === undefined) expectedTotal = total
     if (page.total !== total || items.length + page.items.length > total) {
@@ -189,6 +216,7 @@ async function collectPageSnapshot<T>(
 /**
  * Reads an entire variable-size collection without mixing pagination snapshots.
  * Older daemons use their legacy collection only when it fits the protocol reply.
+ * Prefers negotiated SWR; precise projection reads share one budget across pages and snapshot retry.
  */
 export async function requestVariableCollection<T>(
   client: ReconcilerRpcClient,
@@ -196,9 +224,15 @@ export async function requestVariableCollection<T>(
   filters: Record<string, unknown>,
 ): Promise<T[]> {
   const status = await client.request<unknown>("status", {})
+  const capabilities = isRecord(status) && isRecord(status.capabilities) ? status.capabilities : {}
+  const allowStaleActivity = capabilities.source_activity_swr_v1 === true
+  const options: RpcRequestOptions = {
+    allowStaleActivity,
+    allowSourcePending: !allowStaleActivity && capabilities.source_projection_v1 === true,
+  }
   if (!hasExactPagingV1Capability(status)) {
     try {
-      return await client.request<T[]>(operation, filters)
+      return await client.request<T[]>(operation, filters, options)
     } catch (error) {
       throw pagingError(error)
     }
@@ -206,7 +240,7 @@ export async function requestVariableCollection<T>(
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return await collectPageSnapshot<T>(client, operation, filters)
+      return await collectPageSnapshot<T>(client, operation, filters, options)
     } catch (error) {
       if (error instanceof RpcResponseError && error.code === "snapshot-expired" && attempt === 0) continue
       throw pagingError(error)
@@ -219,6 +253,13 @@ export interface UnixReconcilerRpcOptions {
   socketPath: string
   requestId?: () => string
   deadlineMs?: number
+  /** Local I/O cancellation rejects with AbortError; it does not cancel the daemon's job. */
+  signal?: AbortSignal
+  /** Balanced true/false around each admitted deferred read; silent when omitted. */
+  onProjectionPending?: (active: boolean) => void
+  /** Test injections; production uses performance.now and 250 ms polling. */
+  now?: () => number
+  pollIntervalMs?: number
 }
 
 interface ReplyEnvelope {
@@ -240,30 +281,92 @@ export function resolveReconcilerSocket(environment: Record<string, string | und
 export class UnixReconcilerRpcClient implements ReconcilerRpcClient {
   private readonly requestId: () => string
   private readonly deadlineMs: number
+  private readonly now: () => number
 
   constructor(private readonly options: UnixReconcilerRpcOptions) {
     this.requestId = options.requestId ?? (() => crypto.randomUUID())
     this.deadlineMs = options.deadlineMs ?? RPC_DEADLINE_MS
+    this.now = options.now ?? (() => performance.now())
   }
 
-  request<T>(operation: string, args: Record<string, unknown>): Promise<T> {
-    const requestId = this.requestId()
-    const line = `${JSON.stringify({ v: 1, kind: "request", request_id: requestId, op: operation, args })}\n`
+  async request<T>(operation: string, args: Record<string, unknown>, options: RpcRequestOptions = {}): Promise<T> {
+    const collectionStart = ["list", "list_priority", "match_prefix"].includes(operation)
+      || (["list_page", "list_priority_page", "match_prefix_page"].includes(operation) && args.cursor == null)
+    const allowStaleActivity = options.allowStaleActivity === true && collectionStart
+    const allowSourcePending = options.allowSourcePending === true && collectionStart && !allowStaleActivity
+    if (allowSourcePending) options.preparationDeadline ??= this.now() + 30_000
+    let ticket: string | undefined
+    try {
+      let reply = await this.exchange(operation, args, allowSourcePending, options.preparationDeadline, allowStaleActivity)
+      while (true) {
+        if (this.options.signal?.aborted) throw new DOMException("The operation was aborted", "AbortError")
+        this.preparationRemaining(options.preparationDeadline)
+        if (reply.ok) return reply.data as T
+        const code = typeof reply.error?.code === "string" ? reply.error.code : "INVALID_MESSAGE"
+        if (code !== "SOURCE_PROJECTION_PENDING" || !allowSourcePending) {
+          const message = allowStaleActivity && code === "SOURCE_PROJECTION_PENDING"
+            ? "reconciler returned pending activity for a stale-activity request"
+            : typeof reply.error?.message === "string" ? reply.error.message
+            : code === "SOURCE_PROJECTION_EXPIRED" ? "saved activity preparation expired; retry"
+            : "reconciler RPC request failed"
+          throw new RpcResponseError(code, message)
+        }
+        const nextTicket = isRecord(reply.data) ? reply.data.ticket : undefined
+        if (typeof nextTicket !== "string"
+          || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(nextTicket)
+          || (ticket !== undefined && ticket !== nextTicket)) {
+          throw new RpcResponseError("INVALID_MESSAGE", "reconciler projection ticket is invalid or changed")
+        }
+        if (ticket === undefined) {
+          ticket = nextTicket
+          this.options.onProjectionPending?.(true)
+        }
+        const remaining = this.preparationRemaining(options.preparationDeadline)
+        const interval = this.options.pollIntervalMs ?? 250
+        await delay(Math.min(interval, remaining), undefined, { signal: this.options.signal })
+        if (remaining <= interval) throw new SourceProjectionLoadingError()
+        reply = await this.exchange("projection_result", { ticket }, false, options.preparationDeadline)
+      }
+    } finally {
+      if (ticket !== undefined) this.options.onProjectionPending?.(false)
+    }
+  }
 
-    return new Promise<T>((resolve, reject) => {
+  private preparationRemaining(deadline?: number): number {
+    const remaining = deadline === undefined ? Infinity : deadline - this.now()
+    if (remaining <= 0) throw new SourceProjectionLoadingError()
+    return remaining
+  }
+
+  private exchange(operation: string, args: Record<string, unknown>, allowSourcePending = false, preparationDeadline?: number, allowStaleActivity = false): Promise<ReplyEnvelope> {
+    if (this.options.signal?.aborted) throw new DOMException("The operation was aborted", "AbortError")
+    const remaining = this.preparationRemaining(preparationDeadline)
+    const requestId = this.requestId()
+    const line = `${JSON.stringify({
+      v: 1, kind: "request", request_id: requestId, op: operation, args,
+      ...(allowSourcePending ? { allow_source_pending: true } : {}),
+      ...(allowStaleActivity ? { allow_stale_activity: true } : {}),
+    })}\n`
+
+    return new Promise<ReplyEnvelope>((resolve, reject) => {
       const socket = createConnection({ path: this.options.socketPath })
       let complete = false
       let received = ""
-      const finish = (error?: Error, value?: T) => {
+      const finish = (error?: Error, value?: ReplyEnvelope) => {
         if (complete) return
         complete = true
         clearTimeout(deadline)
+        this.options.signal?.removeEventListener("abort", abort)
         socket.destroy()
         if (error) reject(error)
-        else resolve(value as T)
+        else resolve(value as ReplyEnvelope)
       }
+      const abort = () => finish(new DOMException("The operation was aborted", "AbortError"))
       const unavailable = () => finish(new DaemonUnavailableError())
-      const deadline = setTimeout(unavailable, this.deadlineMs)
+      const deadline = setTimeout(
+        () => finish(remaining <= this.deadlineMs ? new SourceProjectionLoadingError() : new RpcTimeoutError()),
+        Math.min(this.deadlineMs, remaining),
+      )
 
       socket.once("error", unavailable)
       socket.once("connect", () => {
@@ -272,6 +375,7 @@ export class UnixReconcilerRpcClient implements ReconcilerRpcClient {
         })
       })
       socket.on("data", (chunk: Buffer) => {
+        if (complete) return
         received += chunk.toString()
         if (Buffer.byteLength(received) > MAX_RPC_LINE_BYTES) {
           finish(new RpcResponseError("INVALID_MESSAGE", "reconciler RPC reply exceeds the protocol limit"))
@@ -286,21 +390,17 @@ export class UnixReconcilerRpcClient implements ReconcilerRpcClient {
           finish(new RpcResponseError("INVALID_MESSAGE", "reconciler RPC reply is not valid JSON"))
           return
         }
-        if (reply.v !== 1 || reply.kind !== "reply" || reply.request_id !== requestId || typeof reply.ok !== "boolean") {
+        if (!isRecord(reply) || reply.v !== 1 || reply.kind !== "reply" || reply.request_id !== requestId || typeof reply.ok !== "boolean") {
           finish(new RpcResponseError("INVALID_MESSAGE", "reconciler RPC reply is invalid"))
           return
         }
-        if (!reply.ok) {
-          const code = typeof reply.error?.code === "string" ? reply.error.code : "INVALID_MESSAGE"
-          const message = typeof reply.error?.message === "string" ? reply.error.message : "reconciler RPC request failed"
-          finish(new RpcResponseError(code, message))
-          return
-        }
-        finish(undefined, reply.data as T)
+        finish(undefined, reply)
       })
       socket.once("end", () => {
         if (!complete) unavailable()
       })
+      this.options.signal?.addEventListener("abort", abort, { once: true })
+      if (this.options.signal?.aborted) abort()
     })
   }
 }

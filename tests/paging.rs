@@ -103,6 +103,7 @@ fn row(id: &str, title: &str) -> SessionRow {
         profile: "personal".into(),
         created_at_unix_ms: 1,
         updated_at_unix_ms: 1,
+        last_activity_at_unix_ms: None,
         effective_state: None,
         workspace: None,
     }
@@ -146,6 +147,8 @@ fn list_page_cursor_stays_frozen_while_a_new_snapshot_observes_a_fresh_source_ti
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "first".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -174,6 +177,8 @@ fn list_page_cursor_stays_frozen_while_a_new_snapshot_observes_a_fresh_source_ti
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "next".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -197,6 +202,8 @@ fn list_page_cursor_stays_frozen_while_a_new_snapshot_observes_a_fresh_source_ti
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "fresh".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -255,6 +262,8 @@ fn match_prefix_page_resolves_before_snapshot_and_cursor_pages_keep_frozen_title
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "first".into(),
                 operation: RpcOperation::MatchPrefixPage {
                     prefix: "ses-".into(),
@@ -280,6 +289,8 @@ fn match_prefix_page_resolves_before_snapshot_and_cursor_pages_keep_frozen_title
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "next".into(),
                 operation: RpcOperation::MatchPrefixPage {
                     prefix: "ses-".into(),
@@ -325,6 +336,8 @@ fn page_continuation_keeps_its_snapshot_when_title_resolution_later_fails() {
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "first".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -348,6 +361,8 @@ fn page_continuation_keeps_its_snapshot_when_title_resolution_later_fails() {
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "next".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -369,6 +384,8 @@ fn page_continuation_keeps_its_snapshot_when_title_resolution_later_fails() {
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "fresh".into(),
                 operation: RpcOperation::ListPage {
                     project: None,
@@ -736,6 +753,8 @@ fn rpc_reply(actor: &mut Actor, request_id: &str, operation: RpcOperation) -> Re
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: request_id.into(),
                 operation,
                 reply: sender,
@@ -1184,11 +1203,12 @@ fn seed_migrated_root_page_database(path: &Path) {
     let transaction = database.transaction().unwrap();
     for index in 0..251 {
         let root = format!("root-{index:04}");
+        // Keep this legacy/paged parity fixture below the reply byte limit.
         transaction
             .execute(
-                "INSERT INTO intent_session(session_id,title,project,cwd,priority,created_unix_ms,updated_unix_ms)
-                 VALUES (?1,?2,'/roots','/roots',?3,1,?4)",
-                params![root, if index == 0 { "" } else { "Root" }, 301 - index, index],
+                "INSERT INTO intent_session(session_id,title,project,cwd,profile,priority,created_unix_ms,updated_unix_ms)
+                 VALUES (?1,?2,'/r','/roots','p',?3,1,?4)",
+                params![root, if index == 0 { "" } else { "R" }, 301 - index, index],
             )
             .unwrap();
         let publisher = format!("publisher-{index}");
@@ -1343,6 +1363,8 @@ fn unix_socket_pages_all_collections_with_stable_rows_and_bounded_replies() {
                         actor
                             .handle(
                                 Command::Rpc {
+                                    allow_source_pending: None,
+                                    allow_stale_activity: None,
                                     request_id: request.request_id,
                                     operation: request.operation,
                                     reply: sender,
@@ -1764,6 +1786,8 @@ fn start_page_server(
                         actor
                             .handle(
                                 Command::Rpc {
+                                    allow_source_pending: None,
+                                    allow_stale_activity: None,
                                     request_id: request.request_id,
                                     operation: request.operation,
                                     reply: sender,
@@ -2015,11 +2039,10 @@ fn every_page_operation_keeps_a_bounded_snapshot_across_its_own_mutation() {
         let database_path = temporary.path.join("data/reconciler.db");
         seed_large_collection(&database_path, collection);
         let request_count = match collection {
+            LargeCollection::ActiveKittyTargets | LargeCollection::RestoreCandidates => 4,
             LargeCollection::List
             | LargeCollection::MatchPrefix
-            | LargeCollection::ActiveKittyTargets
-            | LargeCollection::RestoreCandidates => 4,
-            LargeCollection::ListPriority => 5,
+            | LargeCollection::ListPriority => 5,
         };
         let (socket, server) = start_page_server(
             database_path.clone(),

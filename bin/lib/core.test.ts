@@ -653,7 +653,8 @@ describe("daemon RPC row compatibility", () => {
       priority: 3,
       profile: "gen",
       created_at_unix_ms: 1_704_067_200_000,
-      updated_at_unix_ms: 1_704_067_201_000,
+      updated_at_unix_ms: 1_704_067_201_987,
+      last_activity_at_unix_ms: 1_704_067_200_987,
       effective_state: "idle",
       workspace: 13,
     }
@@ -666,6 +667,7 @@ describe("daemon RPC row compatibility", () => {
       cost: 2.5,
       created_at: "2024-01-01 00:00:00",
       updated_at: "2024-01-01 00:00:01",
+      last_activity_at: "2024-01-01 00:00:00",
       priority: 3,
       cwd: "/project",
       branch: "main",
@@ -675,7 +677,57 @@ describe("daemon RPC row compatibility", () => {
     })
   })
 
-  test("keeps the current status grouping and updated-descending order after daemon data arrives unordered", () => {
+  test.each([undefined, null, -1, 0.5, NaN, Infinity, -Infinity, 8_640_000_000_000_001, Number.MAX_SAFE_INTEGER + 1, "1704067200000", true, {}, []].map(activity => [activity]))(
+    "maps unavailable or malformed activity %p to undefined without a timestamp fallback",
+    (activity) => {
+      const row = sessionFromRpcRow({
+        session_id: "ses_invalid_activity",
+        project: "/project",
+        cwd: "/project",
+        title: "Invalid activity",
+        branch: null,
+        cost: 0,
+        status: "open",
+        priority: 0,
+        profile: "personal",
+        created_at_unix_ms: 1_704_067_200_000,
+        updated_at_unix_ms: 1_704_067_201_987,
+        last_activity_at_unix_ms: activity,
+        effective_state: null,
+        workspace: null,
+      } as RpcSessionRow)
+
+      expect(row.last_activity_at).toBeUndefined()
+      expect(row.created_at).toBe("2024-01-01 00:00:00")
+      expect(row.updated_at).toBe("2024-01-01 00:00:01")
+    },
+  )
+
+  test.each([
+    [0, "1970-01-01 00:00:00"],
+    [8_640_000_000_000_000, "+275760-09-13 00:00:00"],
+  ] as const)("accepts valid activity at the Date boundary %p", (activity, expected) => {
+    const row = sessionFromRpcRow({
+      session_id: "ses_boundary",
+      project: "/project",
+      cwd: "/project",
+      title: "Boundary activity",
+      branch: null,
+      cost: 0,
+      status: "open",
+      priority: 0,
+      profile: "personal",
+      created_at_unix_ms: 1_704_067_200_000,
+      updated_at_unix_ms: 1_704_067_201_000,
+      last_activity_at_unix_ms: activity,
+      effective_state: null,
+      workspace: null,
+    })
+
+    expect(row.last_activity_at).toBe(expected)
+  })
+
+  test("keeps status grouping, updated-descending order and navigation despite opposing activity order", () => {
     const olderOpen = sessionFromRpcRow({
       session_id: "open-old",
       project: "/project",
@@ -688,14 +740,19 @@ describe("daemon RPC row compatibility", () => {
       profile: "personal",
       created_at_unix_ms: 1_704_067_200_000,
       updated_at_unix_ms: 1_704_067_200_000,
+      last_activity_at_unix_ms: 1_704_067_203_000,
       effective_state: null,
       workspace: null,
     })
-    const newerOpen = { ...olderOpen, session_id: "open-new", updated_at: "2024-01-01 00:00:02" }
+    const newerOpen = { ...olderOpen, session_id: "open-new", updated_at: "2024-01-01 00:00:02", last_activity_at: "2024-01-01 00:00:00" }
     const stash = { ...olderOpen, session_id: "stash", status: "stash" as const }
     const closed = { ...olderOpen, session_id: "closed", status: "closed" as const }
 
-    expect(sortSessionsForDisplay([closed, olderOpen, stash, newerOpen]).map((row) => row.session_id))
+    const sorted = sortSessionsForDisplay([closed, olderOpen, stash, newerOpen])
+    expect(sorted.map((row) => row.session_id))
       .toEqual(["open-new", "open-old", "stash", "closed"])
+    const lines = buildVisualLines(sorted, true)
+    expect(sorted[findNextSessionLine(lines, 0, sorted.length - 1)].session_id).toBe("open-old")
+    expect(sorted[findPrevSessionLine(lines, 1)].session_id).toBe("open-new")
   })
 })

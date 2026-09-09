@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { stripAnsi } from "./lib/ui"
+import { formatTime, stripAnsi } from "./lib/ui"
 
 const projectRoot = join(import.meta.dir, "..")
 const temporaryDirectories: string[] = []
@@ -68,6 +68,79 @@ async function runCommand(
 }
 
 describe("sessions-track executable", () => {
+  test.each([true, false])("pending activity respects stderr TTY state without changing listing stdout (%p)", async (tty) => {
+    const runtimeDirectory = await temporaryDirectory()
+    const requests: string[] = []
+    const server = createServer((socket) => {
+      socket.once("data", (line) => {
+        const request = JSON.parse(line.toString())
+        requests.push(request.op)
+        const reply = request.op === "list"
+          ? { ok: false, data: { ticket: "550e8400-e29b-41d4-a716-446655440000" }, error: { code: "SOURCE_PROJECTION_PENDING" } }
+          : { ok: true, data: request.op === "status" ? { capabilities: { source_projection_v1: true } } : [] }
+        socket.end(`${JSON.stringify({ v: 1, kind: "reply", request_id: request.request_id, ...reply })}\n`)
+      })
+    })
+    await listen(server, join(runtimeDirectory, "reconciler.sock"))
+    try {
+      const result = await runCommand([
+        process.execPath, "-e",
+        `Object.defineProperty(process.stderr, "isTTY", { value: ${tty} });
+         process.argv = [process.execPath, "bin/sessions-track", "--list", "--all"];
+         await import("./bin/sessions-track");`,
+      ], projectRoot, { ...process.env, HOME: await temporaryDirectory(), SESSION_RECONCILER_RUNTIME_DIR: runtimeDirectory })
+
+      expect(result.exitCode).toBe(0)
+      expect(stripAnsi(result.stdout)).toBe("No tracked sessions found.\n")
+      expect(result.stderr).toBe(tty ? "\r\x1b[2KLoading saved activity...\r\x1b[2K" : "")
+      expect(requests).toEqual(["status", "list", "projection_result"])
+    } finally {
+      await close(server)
+    }
+  })
+
+  test.each(["SIGINT", "SIGTERM"] as const)("%s cancels an isolated entrypoint's initial pending load without launch data or terminal teardown", async (signal) => {
+    const runtimeDirectory = await temporaryDirectory()
+    const launchFile = join(runtimeDirectory, "launch")
+    const requests: string[] = []
+    let interrupt = () => {}
+    const server = createServer((socket) => {
+      socket.once("data", (line) => {
+        const request = JSON.parse(line.toString())
+        requests.push(request.op)
+        if (request.op === "projection_result") { interrupt(); return }
+        const reply = request.op === "status"
+          ? { ok: true, data: { capabilities: { source_projection_v1: true } } }
+          : { ok: false, data: { ticket: "550e8400-e29b-41d4-a716-446655440000" }, error: { code: "SOURCE_PROJECTION_PENDING" } }
+        socket.end(`${JSON.stringify({ v: 1, kind: "reply", request_id: request.request_id, ...reply })}\n`)
+      })
+    })
+    await listen(server, join(runtimeDirectory, "reconciler.sock"))
+    const child = Bun.spawn({
+      cmd: [process.execPath, "-e", `
+        Object.defineProperty(process.stderr, "isTTY", { value: true });
+        process.argv = [process.execPath, "bin/sessions-track", "--launch-file", ${JSON.stringify(launchFile)}];
+        await import("./bin/sessions-track");`],
+      cwd: projectRoot,
+      env: { ...process.env, HOME: await temporaryDirectory(), SESSION_RECONCILER_RUNTIME_DIR: runtimeDirectory },
+      stdout: "pipe", stderr: "pipe",
+    })
+    interrupt = () => child.kill(signal)
+    const deadline = setTimeout(() => child.kill("SIGKILL"), 1_500)
+    try {
+      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+      expect(code).toBe(0)
+      expect(stdout).toBe("")
+      expect(stderr).toBe("\r\x1b[2KLoading saved activity...\r\x1b[2K")
+      expect(await Bun.file(launchFile).exists()).toBe(false)
+      expect(requests).toEqual(["status", "list", "projection_result"])
+    } finally {
+      clearTimeout(deadline)
+      if (child.exitCode === null) child.kill("SIGKILL")
+      await close(server)
+    }
+  })
+
   test("uses the fake reconciler daemon for --list instead of opening a tracker database", async () => {
     const runtimeDirectory = await temporaryDirectory()
     const homeDirectory = await temporaryDirectory()
@@ -91,7 +164,8 @@ describe("sessions-track executable", () => {
               priority: 0,
               profile: "personal",
               created_at_unix_ms: 1_704_067_200_000,
-              updated_at_unix_ms: 1_704_067_201_000,
+              updated_at_unix_ms: Date.now(),
+              last_activity_at_unix_ms: 1_704_067_200_987,
               effective_state: "idle",
               workspace: 3,
             }]
@@ -128,6 +202,8 @@ describe("sessions-track executable", () => {
       expect(requests[1].args).toEqual({ project: null })
       expect(stripAnsi(stdout)).toContain("Process session")
       expect(stripAnsi(stdout)).toContain("$1.25")
+      expect(stripAnsi(stdout)).toContain(formatTime("2024-01-01 00:00:00"))
+      expect(stripAnsi(stdout)).not.toContain("just now")
       expect(stderr).toBe("")
     } finally {
       await close(server)

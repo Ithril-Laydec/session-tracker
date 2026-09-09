@@ -135,6 +135,9 @@ fn create_opencode_source(path: &Path, titles: &[(&str, &str)]) {
              );",
         )
         .unwrap();
+    database
+        .execute_batch(include_str!("fixtures/activity-schema.sql"))
+        .unwrap();
     for (id, title) in titles {
         database
             .execute(

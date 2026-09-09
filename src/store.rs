@@ -897,6 +897,7 @@ impl Store {
                     profile: row.get(8)?,
                     created_at_unix_ms: row.get(9)?,
                     updated_at_unix_ms: row.get(10)?,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(effective_state),
                     workspace: row.get(11)?,
                 })
@@ -2018,6 +2019,7 @@ fn session_row_from(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
         profile: row.get(8)?,
         created_at_unix_ms: row.get(9)?,
         updated_at_unix_ms: row.get(10)?,
+        last_activity_at_unix_ms: None,
         effective_state,
         workspace: row.get(11)?,
     })
@@ -2579,6 +2581,7 @@ mod tests {
                     profile: "personal".into(),
                     created_at_unix_ms: 11,
                     updated_at_unix_ms: 12,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(crate::rpc::EffectiveState::Permission),
                     workspace: Some(13)
                 },
@@ -2594,6 +2597,7 @@ mod tests {
                     profile: "personal".into(),
                     created_at_unix_ms: 11,
                     updated_at_unix_ms: 12,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(crate::rpc::EffectiveState::Question),
                     workspace: Some(3)
                 },
@@ -2609,6 +2613,7 @@ mod tests {
                     profile: "personal".into(),
                     created_at_unix_ms: 11,
                     updated_at_unix_ms: 12,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(crate::rpc::EffectiveState::Busy),
                     workspace: Some(10)
                 },
@@ -2624,6 +2629,7 @@ mod tests {
                     profile: "personal".into(),
                     created_at_unix_ms: 11,
                     updated_at_unix_ms: 12,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(crate::rpc::EffectiveState::Unknown),
                     workspace: Some(5)
                 },
@@ -2639,6 +2645,7 @@ mod tests {
                     profile: "personal".into(),
                     created_at_unix_ms: 11,
                     updated_at_unix_ms: 12,
+                    last_activity_at_unix_ms: None,
                     effective_state: Some(crate::rpc::EffectiveState::Idle),
                     workspace: Some(9)
                 },

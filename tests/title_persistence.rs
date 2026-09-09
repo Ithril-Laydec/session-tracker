@@ -121,6 +121,9 @@ fn create_opencode_source(path: &Path, sessions: &[(&str, &str, i64)]) {
              );",
         )
         .unwrap();
+    database
+        .execute_batch(include_str!("fixtures/activity-schema.sql"))
+        .unwrap();
     for (id, title, created_at) in sessions {
         database
             .execute(
@@ -210,6 +213,8 @@ fn rpc_reply(
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: request_id.into(),
                 operation,
                 reply: sender,
@@ -263,6 +268,8 @@ fn accepted_session_events_keep_local_titles_while_production_responses_use_the_
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "title-response".into(),
                 operation: RpcOperation::SessionDetail {
                     session_id: SESSION_ID.into(),
@@ -321,6 +328,8 @@ fn restoring_without_a_resolver_returns_the_retained_local_title_without_migrati
     projected
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "source-title".into(),
                 operation: RpcOperation::SessionDetail {
                     session_id: SESSION_ID.into(),
@@ -345,6 +354,8 @@ fn restoring_without_a_resolver_returns_the_retained_local_title_without_migrati
     restored
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: "local-title".into(),
                 operation: RpcOperation::SessionDetail {
                     session_id: SESSION_ID.into(),

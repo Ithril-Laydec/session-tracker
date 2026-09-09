@@ -211,6 +211,12 @@ impl PageRegistry {
         parse_cursor(cursor).map(|(_, _, offset)| offset)
     }
 
+    pub(crate) fn discard_cursor(&mut self, cursor: &str) {
+        if let Ok((_, id, _)) = parse_cursor(cursor) {
+            self.remove(&id);
+        }
+    }
+
     pub fn purge(&mut self, now: u64) {
         let expired = self
             .snapshots

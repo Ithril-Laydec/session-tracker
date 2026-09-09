@@ -302,6 +302,7 @@ export function formatLaunchLine(info: { sessionId: string; cwd: string; profile
 export function sessionFromRpcRow(row: RpcSessionRow): Session {
   const formatTimestamp = (unixMilliseconds: number) =>
     new Date(unixMilliseconds).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")
+  const lastActivity = row.last_activity_at_unix_ms
   return {
     session_id: row.session_id,
     project: row.project,
@@ -310,6 +311,10 @@ export function sessionFromRpcRow(row: RpcSessionRow): Session {
     cost: row.cost,
     created_at: formatTimestamp(row.created_at_unix_ms),
     updated_at: formatTimestamp(row.updated_at_unix_ms),
+    last_activity_at: typeof lastActivity === "number"
+      && Number.isInteger(lastActivity) && lastActivity >= 0 && lastActivity <= 8_640_000_000_000_000
+      ? formatTimestamp(lastActivity)
+      : undefined,
     priority: row.priority,
     cwd: row.cwd,
     branch: row.branch ?? undefined,

@@ -10,31 +10,61 @@ use std::{
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 
 use crate::{
+    activity_hints::ActivityHints,
     collectors::{apply_liveness, CollectorOutcome},
     domain::{
         ActivationResult, BindingId, BindingState, Color, DeadReason, DomainReducer, Location,
         ObservationResult, ProcessIdentity, PublisherSource,
     },
-    import::read_session_titles,
+    import::{read_session_rows, read_session_titles},
     ipc::{DetachPayload, DetachReason, GoodbyePayload, PublisherEnvelope, PublisherKind},
-    paging::{PageFilters, PageOperation, PageRegistry, PageRows, PagingError},
+    paging::{
+        PageFilters, PageOperation, PageRegistry, PageRows, PageSnapshot, PagingError,
+        MAX_SNAPSHOTS,
+    },
+    projection::{ProjectionPage, ProjectionPoll, ProjectionRegistry, SourceJob},
     rpc::{
         paging_v1_capabilities, ReplyEnvelope, RpcOperation, StatusCapabilities, StatusData,
         DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MAX_REPLY_BYTES, ROOT_BACKFILL_REPAIR_CONFIRMATION,
     },
     snapshot::{Slot, Snapshot},
+    source::{read_fast_session_metadata, FastSourceProjection, SourceError, SourceProjection},
     store::{Store, StoreError},
 };
 
 const MAX_PENDING_PUBLISHERS: usize = 1_024;
 
+pub type LeasedSourceJob = (SourceJob, OwnedSemaphorePermit);
+
 pub trait SessionTitleResolver: Send {
+    fn supports_fast_metadata(&self) -> bool {
+        false
+    }
+    fn resolve_fast_metadata(
+        &self,
+        _ids: &BTreeSet<String>,
+    ) -> Result<FastSourceProjection, TitleResolutionError> {
+        Err(TitleResolutionError::Unavailable)
+    }
     fn resolve(
         &self,
         session_ids: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, String>, TitleResolutionError>;
+
+    fn resolve_rows(
+        &self,
+        rows: Vec<crate::rpc::SessionRow>,
+    ) -> Result<Vec<crate::rpc::SessionRow>, TitleResolutionError> {
+        let ids = rows.iter().map(|row| row.session_id.clone()).collect();
+        let titles = self.resolve(&ids)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.with_resolved_title(&titles))
+            .collect())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,11 +84,28 @@ impl OpenCodeSessionTitleResolver {
 }
 
 impl SessionTitleResolver for OpenCodeSessionTitleResolver {
+    fn supports_fast_metadata(&self) -> bool {
+        true
+    }
+    fn resolve_fast_metadata(
+        &self,
+        ids: &BTreeSet<String>,
+    ) -> Result<FastSourceProjection, TitleResolutionError> {
+        read_fast_session_metadata(&self.path, ids).map_err(|_| TitleResolutionError::Unavailable)
+    }
     fn resolve(
         &self,
         session_ids: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, String>, TitleResolutionError> {
         read_session_titles(&self.path, session_ids).map_err(|_| TitleResolutionError::Unavailable)
+    }
+
+    fn resolve_rows(
+        &self,
+        mut rows: Vec<crate::rpc::SessionRow>,
+    ) -> Result<Vec<crate::rpc::SessionRow>, TitleResolutionError> {
+        read_session_rows(&self.path, &mut rows).map_err(|_| TitleResolutionError::Unavailable)?;
+        Ok(rows)
     }
 }
 
@@ -176,7 +223,15 @@ pub enum Command {
     Rpc {
         request_id: String,
         operation: RpcOperation,
+        allow_source_pending: Option<bool>,
+        allow_stale_activity: Option<bool>,
         reply: Sender<ReplyEnvelope>,
+    },
+    SourceProjectionFinished {
+        ticket: String,
+        result: Result<SourceProjection, SourceError>,
+        lease: OwnedSemaphorePermit,
+        cancelled: Arc<AtomicBool>,
     },
 }
 
@@ -212,6 +267,10 @@ pub struct Actor {
     metrics: RuntimeMetrics,
     paging: PageRegistry,
     title_resolver: Option<Box<dyn SessionTitleResolver>>,
+    source_projections: ProjectionRegistry,
+    source_worker: Option<(mpsc::Sender<LeasedSourceJob>, Arc<AtomicU64>)>,
+    source_in_flight: Arc<Semaphore>,
+    activity_hints: ActivityHints,
 }
 
 #[derive(Clone)]
@@ -254,6 +313,10 @@ impl Actor {
             metrics,
             paging: PageRegistry::default(),
             title_resolver: None,
+            activity_hints: ActivityHints::default(),
+            source_projections: ProjectionRegistry::new(),
+            source_worker: None,
+            source_in_flight: Arc::new(Semaphore::new(MAX_SNAPSHOTS)),
         }
     }
 
@@ -295,6 +358,10 @@ impl Actor {
             metrics,
             paging: PageRegistry::default(),
             title_resolver: Some(Box::new(title_resolver)),
+            activity_hints: ActivityHints::default(),
+            source_projections: ProjectionRegistry::new(),
+            source_worker: None,
+            source_in_flight: Arc::new(Semaphore::new(MAX_SNAPSHOTS)),
         }
     }
 
@@ -332,6 +399,10 @@ impl Actor {
             metrics,
             paging: PageRegistry::default(),
             title_resolver: None,
+            activity_hints: ActivityHints::default(),
+            source_projections: ProjectionRegistry::new(),
+            source_worker: None,
+            source_in_flight: Arc::new(Semaphore::new(MAX_SNAPSHOTS)),
         })
     }
 
@@ -398,6 +469,9 @@ impl Actor {
                 Ok(())
             }
             Command::Tick => {
+                self.pump_activity_refresh(now);
+                self.source_projections
+                    .expire(now.monotonic_seconds.saturating_mul(1000));
                 self.paging.purge(now.monotonic_seconds);
                 self.dirty_roots
                     .extend(self.store.expired_detached_roots(now.unix_ms)?);
@@ -417,14 +491,374 @@ impl Actor {
             Command::Rpc {
                 request_id,
                 operation,
+                allow_source_pending,
+                allow_stale_activity,
                 reply,
             } => {
-                let envelope = match self.execute_rpc(&request_id, operation, now) {
-                    Ok(data) => ReplyEnvelope::accepted(request_id, data),
-                    Err(error) => rpc_error_reply(request_id, error),
-                };
+                let swr =
+                    allow_stale_activity == Some(true) && operation.is_source_collection_start();
+                let envelope =
+                    if allow_stale_activity == Some(true) && allow_source_pending == Some(true) {
+                        ReplyEnvelope::rejected(
+                            request_id,
+                            "INVALID_MESSAGE",
+                            "stale activity and precise pending are mutually exclusive",
+                        )
+                    } else if swr {
+                        bounded_source_reply(
+                            match self.fast_source_collection(&request_id, operation, now) {
+                                Ok(data) => ReplyEnvelope::accepted(request_id, data),
+                                Err(error) => rpc_error_reply(request_id, error),
+                            },
+                        )
+                    } else if let RpcOperation::ProjectionResult { ticket } = &operation {
+                        self.poll_source_projection(request_id, ticket, now)
+                    } else if allow_source_pending == Some(true)
+                        && operation.is_source_collection_start()
+                        && self.source_worker.is_some()
+                    {
+                        self.begin_source_projection(request_id, operation, now)
+                    } else {
+                        match self.execute_rpc(&request_id, operation, now) {
+                            Ok(data) => ReplyEnvelope::accepted(request_id, data),
+                            Err(error) => rpc_error_reply(request_id, error),
+                        }
+                    };
+                let refresh = swr && envelope.ok;
                 let _ = reply.send(envelope);
+                if refresh {
+                    self.pump_activity_refresh(now);
+                }
                 Ok(())
+            }
+            Command::SourceProjectionFinished {
+                ticket,
+                result,
+                lease,
+                cancelled,
+            } => {
+                let generation = self
+                    .source_worker
+                    .as_ref()
+                    .map_or(0, |(_, generation)| generation.load(Ordering::Acquire));
+                if !self.activity_hints.finish(
+                    &ticket,
+                    &result,
+                    generation,
+                    now.monotonic_seconds.saturating_mul(1000),
+                ) {
+                    self.complete_source_projection(&ticket, result, now);
+                }
+                drop(lease);
+                drop(cancelled);
+                self.pump_activity_refresh(now);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn with_source_projection_worker(
+        mut self,
+        sender: mpsc::Sender<LeasedSourceJob>,
+        current_generation: Arc<AtomicU64>,
+    ) -> Self {
+        self.cancel_source_projections();
+        self.source_worker = Some((sender, current_generation));
+        self
+    }
+
+    pub fn cancel_source_projections(&mut self) {
+        self.source_projections.cancel_all();
+        self.activity_hints.cancel_all();
+    }
+
+    fn supports_swr(&self) -> bool {
+        self.source_worker.is_some()
+            && self
+                .title_resolver
+                .as_ref()
+                .is_some_and(|resolver| resolver.supports_fast_metadata())
+    }
+
+    fn fast_source_collection(
+        &mut self,
+        request_id: &str,
+        operation: RpcOperation,
+        now: Timestamp,
+    ) -> Result<Value, StoreError> {
+        if !self.supports_swr() {
+            return Err(StoreError::InvalidArgument);
+        }
+        let (mut rows, page) = self.capture_source_collection(operation)?;
+        let ids = rows.iter().map(|row| row.session_id.clone()).collect();
+        let view = self
+            .title_resolver
+            .as_ref()
+            .unwrap()
+            .resolve_fast_metadata(&ids)
+            .map_err(|_| StoreError::TitleSourceUnavailable)?;
+        self.activity_hints
+            .maintain(now.monotonic_seconds.saturating_mul(1000));
+        self.activity_hints.observe(&view, &ids);
+        for row in &mut rows {
+            let value = view.sessions.get(&row.session_id);
+            row.title = value.map(|value| value.title.clone()).unwrap_or_default();
+            row.last_activity_at_unix_ms =
+                value.filter(|value| value.has_messages).and_then(|value| {
+                    self.activity_hints
+                        .get(&row.session_id)
+                        .max(value.latest_message_created_at_unix_ms)
+                });
+        }
+        self.finalize_source_rows(request_id, rows, page, now)
+            .map(|(data, _)| data)
+    }
+
+    fn pump_activity_refresh(&mut self, now: Timestamp) {
+        let now_ms = now.monotonic_seconds.saturating_mul(1000);
+        self.activity_hints.maintain(now_ms);
+        if !self.activity_hints.ready() {
+            return;
+        }
+        let Some((sender, _)) = &self.source_worker else {
+            return;
+        };
+        let Ok(lease) = Arc::clone(&self.source_in_flight).try_acquire_owned() else {
+            return;
+        };
+        let Ok(permit) = sender.clone().try_reserve_owned() else {
+            return;
+        };
+        if let Some(job) = self.activity_hints.next(now_ms) {
+            permit.send((job, lease));
+        }
+    }
+
+    fn finalize_source_rows(
+        &mut self,
+        request_id: &str,
+        rows: Vec<crate::rpc::SessionRow>,
+        page: Option<ProjectionPage>,
+        now: Timestamp,
+    ) -> Result<(Value, Option<String>), StoreError> {
+        let Some(page) = page else {
+            return to_json(rows).map(|data| (data, None));
+        };
+        let cursor = self
+            .paging
+            .insert(
+                page.operation,
+                page.filters.clone(),
+                PageRows::SessionRows(rows),
+                now.monotonic_seconds,
+            )
+            .map_err(StoreError::Paging)?;
+        let data = self
+            .paging
+            .resolve(
+                &cursor,
+                page.operation,
+                &page.filters,
+                now.monotonic_seconds,
+            )
+            .map_err(StoreError::Paging)
+            .and_then(|snapshot| {
+                Self::page_data(request_id, &snapshot, 0, usize::from(page.limit))
+            });
+        match data {
+            Ok(data) => Ok((data, Some(cursor))),
+            Err(error) => {
+                self.paging.discard_cursor(&cursor);
+                Err(error)
+            }
+        }
+    }
+
+    fn begin_source_projection(
+        &mut self,
+        request_id: String,
+        operation: RpcOperation,
+        now: Timestamp,
+    ) -> ReplyEnvelope {
+        let full = || {
+            ReplyEnvelope::rejected(
+                request_id.clone(),
+                "QUEUE_FULL",
+                "source projection queue is full",
+            )
+        };
+        // Ticket expiry cannot release memory still owned by a queued completion.
+        let Ok(lease) = Arc::clone(&self.source_in_flight).try_acquire_owned() else {
+            return full();
+        };
+        let Ok(ticket) = self
+            .source_projections
+            .reserve(now.monotonic_seconds.saturating_mul(1000))
+        else {
+            return full();
+        };
+        let sender = self.source_worker.as_ref().unwrap().0.clone();
+        let Ok(permit) = sender.try_reserve_owned() else {
+            self.source_projections.discard(&ticket);
+            return full();
+        };
+        let captured = self.capture_source_collection(operation);
+        let job = match captured {
+            Ok((rows, page)) => self
+                .source_projections
+                .attach(&ticket, rows, page, request_id.clone())
+                .map_err(|_| StoreError::Paging(PagingError::ResourceExhausted)),
+            Err(error) => Err(error),
+        };
+        match job {
+            Ok(job) => {
+                if permit.send((job, lease)).is_closed() {
+                    self.source_projections.discard(&ticket);
+                    return full();
+                }
+                source_pending_reply(request_id, &ticket)
+            }
+            Err(error) => {
+                self.source_projections.discard(&ticket);
+                rpc_error_reply(request_id, error)
+            }
+        }
+    }
+
+    fn capture_source_collection(
+        &self,
+        operation: RpcOperation,
+    ) -> Result<(Vec<crate::rpc::SessionRow>, Option<ProjectionPage>), StoreError> {
+        let page = match &operation {
+            RpcOperation::ListPage { project, limit, .. } => Some(ProjectionPage {
+                operation: PageOperation::List,
+                filters: PageFilters::List {
+                    project: project.clone(),
+                },
+                limit: limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+            }),
+            RpcOperation::MatchPrefixPage { prefix, limit, .. } => Some(ProjectionPage {
+                operation: PageOperation::MatchPrefix,
+                filters: PageFilters::MatchPrefix {
+                    prefix: prefix.clone(),
+                },
+                limit: limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+            }),
+            RpcOperation::ListPriorityPage {
+                project,
+                cwd,
+                limit,
+                ..
+            } => Some(ProjectionPage {
+                operation: PageOperation::ListPriority,
+                filters: PageFilters::ListPriority {
+                    project: project.clone(),
+                    cwd: cwd.clone(),
+                },
+                limit: limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+            }),
+            _ => None,
+        };
+        if page
+            .as_ref()
+            .is_some_and(|page| !(1..=MAX_PAGE_LIMIT).contains(&page.limit))
+        {
+            return Err(StoreError::InvalidArgument);
+        }
+        let rows = match operation {
+            RpcOperation::List { project } | RpcOperation::ListPage { project, .. } => {
+                self.store.list(project.as_deref())?
+            }
+            RpcOperation::MatchPrefix { prefix } | RpcOperation::MatchPrefixPage { prefix, .. } => {
+                self.store.match_prefix(&prefix)?
+            }
+            RpcOperation::ListPriority { project, cwd }
+            | RpcOperation::ListPriorityPage { project, cwd, .. } => self
+                .store
+                .list_priority(project.as_deref(), cwd.as_deref())?,
+            _ => return Err(StoreError::InvalidArgument),
+        };
+        Ok((rows, page))
+    }
+
+    pub fn complete_source_projection(
+        &mut self,
+        ticket: &str,
+        result: Result<SourceProjection, SourceError>,
+        now: Timestamp,
+    ) {
+        let now_ms = now.monotonic_seconds.saturating_mul(1000);
+        let Some(mut captured) = self.source_projections.take_for_completion(ticket, now_ms) else {
+            return;
+        };
+        if matches!(result, Err(SourceError::Cancelled)) {
+            self.source_projections.discard(ticket);
+            return;
+        }
+        let mut installed_cursor = None;
+        let projected = (|| {
+            let projection = result.map_err(|error| match error {
+                SourceError::ResourceExhausted => {
+                    StoreError::Paging(PagingError::ResourceExhausted)
+                }
+                _ => StoreError::TitleSourceUnavailable,
+            })?;
+            if self
+                .source_worker
+                .as_ref()
+                .map(|(_, generation)| generation.load(Ordering::Acquire))
+                != Some(projection.generation)
+            {
+                return Err(StoreError::TitleSourceUnavailable);
+            }
+            for row in &mut captured.rows {
+                let value = projection.sessions.get(&row.session_id);
+                row.last_activity_at_unix_ms =
+                    value.and_then(|value| value.last_activity_at_unix_ms);
+                row.title = value.map(|value| value.title.clone()).unwrap_or_default();
+            }
+            let (data, cursor) =
+                self.finalize_source_rows(&captured.request_id, captured.rows, captured.page, now)?;
+            installed_cursor = cursor;
+            Ok(data)
+        })();
+        let reply = bounded_source_reply(match projected {
+            Ok(data) => ReplyEnvelope::accepted(captured.request_id.clone(), data),
+            Err(error) => rpc_error_reply(captured.request_id.clone(), error),
+        });
+        let failed = !reply.ok;
+        if self
+            .source_projections
+            .complete(ticket, reply, now_ms)
+            .is_err()
+            || failed
+        {
+            if let Some(cursor) = installed_cursor {
+                self.paging.discard_cursor(&cursor);
+            }
+        }
+    }
+
+    fn poll_source_projection(
+        &mut self,
+        request_id: String,
+        ticket: &str,
+        now: Timestamp,
+    ) -> ReplyEnvelope {
+        match self
+            .source_projections
+            .poll(ticket, now.monotonic_seconds.saturating_mul(1000))
+        {
+            ProjectionPoll::Pending => source_pending_reply(request_id, ticket),
+            ProjectionPoll::Expired => ReplyEnvelope::rejected(
+                request_id,
+                "SOURCE_PROJECTION_EXPIRED",
+                "saved activity preparation expired; retry the read",
+            ),
+            ProjectionPoll::Complete(reply) => {
+                let mut reply = reply.clone();
+                reply.request_id = request_id;
+                bounded_source_reply(reply)
             }
         }
     }
@@ -525,6 +959,7 @@ impl Actor {
         now: Timestamp,
     ) -> Result<Value, StoreError> {
         match operation {
+            RpcOperation::ProjectionResult { .. } => Err(StoreError::InvalidArgument),
             RpcOperation::List { project } => {
                 let rows = self.store.list(project.as_deref())?;
                 to_json(self.resolve_session_row_titles(rows)?)
@@ -674,6 +1109,8 @@ impl Actor {
                 snapshot_retry_pending: self.metrics.snapshot_retry_pending(),
                 capabilities: StatusCapabilities {
                     paging_v1: paging_v1_capabilities(),
+                    source_projection_v1: self.source_worker.as_ref().map(|_| true),
+                    source_activity_swr_v1: self.supports_swr().then_some(true),
                 },
             }),
         }
@@ -686,17 +1123,9 @@ impl Actor {
         let Some(resolver) = &self.title_resolver else {
             return Ok(rows);
         };
-        let session_ids = rows
-            .iter()
-            .map(|row| row.session_id.clone())
-            .collect::<BTreeSet<_>>();
-        let titles = resolver
-            .resolve(&session_ids)
-            .map_err(|_| StoreError::TitleSourceUnavailable)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| row.with_resolved_title(&titles))
-            .collect())
+        resolver
+            .resolve_rows(rows)
+            .map_err(|_| StoreError::TitleSourceUnavailable)
     }
 
     fn resolve_one_session_row_title(
@@ -792,6 +1221,15 @@ impl Actor {
                 (snapshot, 0)
             }
         };
+        Self::page_data(request_id, &snapshot, offset, limit)
+    }
+
+    fn page_data(
+        request_id: &str,
+        snapshot: &PageSnapshot,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value, StoreError> {
         let total = snapshot.total();
         let mut items = Vec::new();
         while items.len() < limit && offset + items.len() < total {
@@ -1148,6 +1586,24 @@ impl Actor {
 
 fn to_json<T: serde::Serialize>(value: T) -> Result<Value, StoreError> {
     serde_json::to_value(value).map_err(|_| StoreError::InvalidArgument)
+}
+
+fn source_pending_reply(request_id: String, ticket: &str) -> ReplyEnvelope {
+    let mut reply = ReplyEnvelope::rejected(
+        request_id,
+        "SOURCE_PROJECTION_PENDING",
+        "Loading saved activity...",
+    );
+    reply.data = json!({"ticket":ticket});
+    reply
+}
+
+fn bounded_source_reply(reply: ReplyEnvelope) -> ReplyEnvelope {
+    if serde_json::to_vec(&reply).map_or(true, |encoded| encoded.len() + 1 > MAX_REPLY_BYTES) {
+        paging_error_reply(reply.request_id, PagingError::ResponseTooLarge)
+    } else {
+        reply
+    }
 }
 
 fn encoded_reply_len(request_id: &str, data: &Value) -> Result<usize, StoreError> {

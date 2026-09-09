@@ -61,8 +61,10 @@ export function statusBadge(status: string, selected = false): string {
 }
 
 // ── Time formatting ─────────────────────────────────────────
-export function formatTime(dateStr: string): string {
+export function formatTime(dateStr?: string): string {
+  if (!dateStr) return "-"
   const date = new Date(dateStr + "Z")
+  if (!Number.isFinite(date.getTime())) return "-"
   const now = new Date()
   const diffMs = now.getTime() - date.getTime()
   const diffMin = Math.floor(diffMs / 60000)
@@ -136,11 +138,11 @@ export function formatRow(
   const isActive =
     row.status === "open" || row.status === "reopen" || row.status === "stash"
   const badge = statusBadge(row.status, selected)
-  const time = formatTime(row.updated_at)
+  const time = formatTime(row.last_activity_at)
 
   const pointer = selected ? `${C.cyan}>${C.reset}` : " "
   const titleColor = isActive ? C.white : C.dim
-  const timeColor = isActive ? C.cyan : C.dim
+  const timeColor = isActive && time !== "-" ? C.cyan : C.dim
   const projectColor = isActive ? C.dim : C.dim
 
   const cols = process.stdout.columns || 100
@@ -270,9 +272,9 @@ export function formatPriorityRow(
   index: number,
 ): string {
   const badge = statusBadge(row.status, selected)
-  const time = formatTime(row.updated_at)
+  const time = formatTime(row.last_activity_at)
   const pointer = selected ? `${C.cyan}>${C.reset}` : " "
-  const timeColor = C.cyan
+  const timeColor = time !== "-" ? C.cyan : C.dim
   const titleColor = C.white
   const cols = process.stdout.columns || 100
 

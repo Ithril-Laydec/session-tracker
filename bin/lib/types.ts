@@ -9,6 +9,7 @@ export interface Session {
   cost?: number
   created_at: string
   updated_at: string
+  last_activity_at?: string
   priority?: number
   cwd?: string
   branch?: string

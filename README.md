@@ -23,7 +23,7 @@ sessions-track / st -> bounded RPC NDJSON -> session-reconciler
 - The package intentionally contains no tracker SQLite wrapper, writer, schema,
   trigger, `wait_state`, or `terminal_open` ownership path.
 
-### Title source
+### Title and saved-activity source
 
 Every title-bearing operation depends at runtime on the configured, read-only
 OpenCode `opencode.db`. OpenCode is the sole authority for displayed titles;
@@ -33,10 +33,10 @@ renders `(untitled)`.
 
 If the source is unavailable, busy, corrupt, or incompatible, the whole
 operation fails with `TITLE_SOURCE_UNAVAILABLE`: `OpenCode title source is unavailable`.
-There is no local-title fallback. A paged operation resolves titles while
-creating its snapshot; later cursor continuations return that frozen snapshot
-without rereading the source, including when it subsequently becomes
-unavailable.
+There is no local-title fallback. Paged session queries freeze source titles and
+returned activity values into a page snapshot; only activity may be stale in SWR
+mode. Later cursor continuations return it without rereading the source, including
+when it subsequently becomes unavailable.
 
 ## Requirements
 
@@ -51,6 +51,12 @@ unavailable.
 This package does **not** install, enable, start, or cut over the daemon.
 Installation and runtime cutover remain an explicit parent-dotfiles operation.
 Do not run legacy and reconciler writers concurrently.
+
+The cache update still requires rebuilding/installing the daemon and a separately
+approved daemon-only restart via the
+[manual parent installation procedure](#operational-rollout-and-rollback).
+No import is needed. The CLI loads frontend source directly, without bundling;
+OpenCode and already-loaded plugins need no restart or reload.
 
 The Rust binary accepts exactly these foreground commands:
 
@@ -185,7 +191,7 @@ SESSION_RECONCILER_TRACKER_DIR="$TRACKER_DIR" "$INSTALLER" --prepare-only
 
 `--prepare-only` builds and installs the reviewed binary and units, creates the
 installer rollback backup when applicable, and runs `daemon-reload`; it does not
-start the daemon or import data. Do not run `import` for this title-only change.
+start the daemon or import data. Do not run `import` for title/activity projection.
 If it rejects the recorded schema baseline, stop and use the matching reviewed
 deployment artifact; do not force compatibility from repository `HEAD`.
 
@@ -252,7 +258,7 @@ PY
 For rollback, obtain explicit approval, stop the daemon, restore the preceding
 reviewed binary/code artifact and matching unit files, reload systemd, and start
 only the reconciler. Do not run `--restore-v4-db`, a schema downgrade, or
-destructive SQL: this title change added no migration, and the retained local
+destructive SQL: these query-time projections add no migration; the retained local
 `intent_session.title` is the rollback data for the preceding code path.
 
 ```bash
@@ -278,7 +284,37 @@ st close ses_abc           # RPC mutation after prefix resolution
 ```
 
 `st --help` is available without a daemon. All other data operations require a
-healthy daemon and never fall back to a database or stale state.
+healthy daemon; the CLI never reads tracker SQLite as a fallback.
+
+The age in normal `st`, `st --list`, and priority views is based on saved
+user/assistant messages or assistant text, reasoning, or tool-action
+milestones in that session's OpenCode history, rather than opening, resuming,
+focusing, or changing metadata, status, or priority. Sorting and navigation are
+unchanged.
+
+When `source_activity_swr_v1` is strictly `true`, `st` prefers
+`allow_stale_activity` over precise preparation. Only activity is approximate:
+the daemon returns the maximum of a last-known hint and indexed latest-message
+creation, alongside current tracker status/location/order and source titles.
+Foreground reads do not extract historical JSON or wait for worker capacity; this
+path uses no ticket polls or `Loading saved activity...` display.
+
+Coalesced background batches of up to 64 IDs replace hints, including lowering
+them after deletion/revert. Hints are source-generation-scoped and memory-only;
+after restart the indexed lookup supplies the fallback without another file or
+database. This is not streaming-token tracking or descendant aggregation. A dim
+`-` means no usable activity value, including missing/no-message source sessions
+or an old daemon omitting the field, never pending work or an error. There is no
+generic timestamp fallback; source failures retain `TITLE_SOURCE_UNAVAILABLE`.
+
+The precise API remains available. Without SWR, `st` retains negotiation of
+`source_projection_v1` / `allow_source_pending`, with 250 ms ticket polls under
+one 30-second preparation budget. That fallback can show
+`Loading saved activity...` only on TTY stderr; noninteractive stdout stays clean.
+All exchanges retain the two-second deadline and `reconciler request timed out`
+diagnostic, distinct from daemon unavailability. Legacy collections are unchanged.
+Ctrl+C quietly stops local client I/O, restores the terminal, and performs no
+launch/handoff; it does not roll back or necessarily cancel a server job.
 
 ## Development
 
@@ -295,6 +331,11 @@ cargo clippy --locked -- -D warnings
 
 Tests use fake Unix daemons and temporary SQLite fixtures. They do not start a
 real daemon, OpenCode, i3, Kitty, Polybar, restore, or workspace script.
+
+After a separately approved safe rollout, measure first/reload latency and verify
+SWR without loading progress, precise-fallback TTY loading, Ctrl+C restoration
+without handoff, and clean redirected output. Live SWR latency is not established
+by the fake-daemon tests.
 
 ## License
 

@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test"
-import { renderCliHelp, runCli } from "./cli"
-import { DaemonUnavailableError, RpcResponseError, type ReconcilerRpcClient, type RpcSessionRow } from "./rpc"
-import { stripAnsi } from "./ui"
+import { describe, expect, setSystemTime, test } from "bun:test"
+import { EventEmitter } from "node:events"
+import { PassThrough } from "node:stream"
+import { renderCliHelp, runCli, runCliProcess, type CliProcessIO, type LaunchInfo } from "./cli"
+import { DaemonUnavailableError, RpcResponseError, RpcTimeoutError, SourceProjectionLoadingError, type ReconcilerRpcClient, type RpcSessionRow } from "./rpc"
+import { formatTime, stripAnsi } from "./ui"
 
 const HELP_GOLDEN = `
 \x1b[1msessions-track\x1b[0m - Track OpenCode session states
@@ -79,6 +81,57 @@ function row(overrides: Partial<RpcSessionRow> = {}): RpcSessionRow {
 }
 
 describe("sessions-track daemon list", () => {
+  test.each([
+    { error: new SourceProjectionLoadingError(), code: 1, message: "sessions-track: saved activity is still loading; retry\n" },
+    { error: new RpcResponseError("SOURCE_PROJECTION_EXPIRED", "ticket expired"), code: 1, message: "sessions-track: saved activity preparation expired; retry\n" },
+    { error: new DOMException("The operation was aborted", "AbortError"), code: 0, message: "" },
+  ])("handles projection preparation errors and quiet cancellation (%#)", async ({ error, code, message }) => {
+    const stdout: string[] = []
+    const stderr: string[] = []
+    expect(await runCli(["--list"], {
+      rpc: { request: async () => { throw error } },
+      cwd: () => "/project",
+      stdout: (line) => stdout.push(line),
+      stderr: (line) => stderr.push(line),
+    })).toBe(code)
+    expect(stdout).toEqual([])
+    expect(stderr.join("")).toBe(message)
+  })
+
+  test("displays last saved activity instead of the tracker update time", async () => {
+    const rpc = new FakeRpc([row({
+      last_activity_at_unix_ms: 1_704_067_200_987,
+      updated_at_unix_ms: Date.now(),
+    })])
+    const stdout: string[] = []
+
+    const code = await runCli(["--list"], {
+      rpc,
+      cwd: () => "/project",
+      stdout: (line) => stdout.push(line),
+      stderr: () => {},
+    })
+
+    expect(code).toBe(0)
+    const output = stripAnsi(stdout.join(""))
+    expect(output).toContain(formatTime("2024-01-01 00:00:00"))
+    expect(output).not.toContain("just now")
+  })
+
+  test.each([{}, { last_activity_at_unix_ms: null }])("renders dim '-' for an old daemon or null activity (%j)", async (activity) => {
+    const stdout: string[] = []
+    const code = await runCli(["--list"], {
+      rpc: new FakeRpc([row({ ...activity, updated_at_unix_ms: Date.now() })]),
+      cwd: () => "/project",
+      stdout: (line) => stdout.push(line),
+      stderr: () => {},
+    })
+
+    expect(code).toBe(0)
+    expect(stdout.join("")).toContain(`\x1b[2m${"-".padEnd(18)}\x1b[0m`)
+    expect(stripAnsi(stdout.join(""))).not.toContain("just now")
+  })
+
   test("st -a hides migrated children while preserving legitimate Untitled roots", async () => {
     const calls: Array<{ operation: string; args: Record<string, unknown> }> = []
     const rootRows = [
@@ -214,34 +267,40 @@ describe("sessions-track daemon list", () => {
     expect(stripAnsi(stdout.join(""))).toContain("$4.50")
   })
 
-  test("uses fake RPC list data and preserves the compatible seven-column listing golden", async () => {
-    const rpc = new FakeRpc([
-      row({ session_id: "ses_closed", status: "closed", cost: 0, title: "Closed session" }),
-      row({ session_id: "ses_first", status: "open", cost: 1.25, title: "First session" }),
-    ])
-    const stdout: string[] = []
-    const stderr: string[] = []
+  test.each(["2024-01-01T00:00:30Z", "2024-07-01T12:00:00Z", "2026-01-01T12:00:00Z"])("uses fake RPC list data and preserves the compatible seven-column listing golden at %s", async (now) => {
+    setSystemTime(new Date(now))
+    try {
+      const rpc = new FakeRpc([
+        row({ session_id: "ses_closed", status: "closed", cost: 0, title: "Closed session", last_activity_at_unix_ms: 1_704_067_200_000 }),
+        row({ session_id: "ses_first", status: "open", cost: 1.25, title: "First session", last_activity_at_unix_ms: 1_704_067_200_000 }),
+      ])
+      const stdout: string[] = []
+      const stderr: string[] = []
 
-    const code = await runCli(["--list", "--project", "/project"], {
-      rpc,
-      cwd: () => "/current",
-      stdout: (line) => stdout.push(line),
-      stderr: (line) => stderr.push(line),
-    })
+      const code = await runCli(["--list", "--project", "/project"], {
+        rpc,
+        cwd: () => "/current",
+        stdout: (line) => stdout.push(line),
+        stderr: (line) => stderr.push(line),
+      })
 
-    expect(code).toBe(0)
-    expect(rpc.calls).toEqual([
-      { operation: "status", args: {} },
-      { operation: "list", args: { project: "/project" } },
-    ])
-    expect(stderr).toEqual([])
-    const golden = "\nSessions for /project\n\n" +
-        "   OPEN  Jan 1, 2024        First session                           $1.25 /project                  \n" +
-        "────────────────────────────────────────────────────────────────────────\n" +
-        "  CLOSED Jan 1, 2024        Closed session                                /project                 "
-    const output = stripAnsi(stdout.join(""))
-    expect(output.trimEnd()).toBe(golden.trimEnd())
-    expect(output).toEndWith("\n\n")
+      expect(code).toBe(0)
+      expect(rpc.calls).toEqual([
+        { operation: "status", args: {} },
+        { operation: "list", args: { project: "/project" } },
+      ])
+      expect(stderr).toEqual([])
+      const activityTime = formatTime("2024-01-01 00:00:00").padEnd(18)
+      const golden = "\nSessions for /project\n\n" +
+          `   OPEN  ${activityTime} First session                           $1.25 /project                  \n` +
+          "────────────────────────────────────────────────────────────────────────\n" +
+          `  CLOSED ${activityTime} Closed session                                /project                 `
+      const output = stripAnsi(stdout.join(""))
+      expect(output.trimEnd()).toBe(golden.trimEnd())
+      expect(output).toEndWith("\n\n")
+    } finally {
+      setSystemTime()
+    }
   })
 
   test("lets --all override --project before the daemon request", async () => {
@@ -259,6 +318,30 @@ describe("sessions-track daemon list", () => {
       { operation: "status", args: {} },
       { operation: "list", args: { project: null } },
     ])
+  })
+
+  test.each([{ args: [] }, { args: ["--list"] }])("reports a request timeout without claiming the daemon is offline (%j)", async ({ args }) => {
+    const calls: string[] = []
+    const stdout: string[] = []
+    const stderr: string[] = []
+    const code = await runCli([...args], {
+      rpc: {
+        request: async <T>(operation: string) => {
+          calls.push(operation)
+          if (operation === "status") return { capabilities: {} } as T
+          throw new RpcTimeoutError()
+        },
+      },
+      cwd: () => "/current",
+      stdout: (line) => stdout.push(line),
+      stderr: (line) => stderr.push(line),
+      interactive: { input: inputChunks("q"), rows: 24, enter: () => {}, exit: () => {} },
+    })
+
+    expect(code).toBe(1)
+    expect(calls).toEqual(["status", "list"])
+    expect(stdout).toEqual([])
+    expect(stderr).toEqual(["sessions-track: reconciler request timed out\n"])
   })
 
   test("fails closed with the required diagnostic when the daemon is unavailable", async () => {
@@ -365,6 +448,31 @@ describe("sessions-track daemon list", () => {
 })
 
 describe("sessions-track daemon status commands", () => {
+  test("does not retry a status mutation after a request timeout", async () => {
+    const calls: string[] = []
+    const stdout: string[] = []
+    const stderr: string[] = []
+    const code = await runCli(["close", "ses_first"], {
+      rpc: {
+        request: async <T>(operation: string) => {
+          calls.push(operation)
+          if (operation === "status") return { capabilities: {} } as T
+          if (operation === "match_prefix") return [row()] as T
+          if (operation === "set_status") throw new RpcTimeoutError()
+          throw new Error(`unexpected operation: ${operation}`)
+        },
+      },
+      cwd: () => "/current",
+      stdout: (line) => stdout.push(line),
+      stderr: (line) => stderr.push(line),
+    })
+
+    expect(code).toBe(1)
+    expect(calls).toEqual(["status", "match_prefix", "set_status"])
+    expect(stdout).toEqual([])
+    expect(stderr).toEqual(["sessions-track: reconciler request timed out\n"])
+  })
+
   test("matches a prefix then writes status through fake RPC with the current badge output", async () => {
     const calls: Array<{ operation: string; args: Record<string, unknown> }> = []
     const rpc: ReconcilerRpcClient = {
@@ -434,6 +542,299 @@ describe("sessions-track daemon status commands", () => {
 async function* inputChunks(...chunks: string[]): AsyncGenerator<string> {
   yield* chunks
 }
+
+function fakeProcessIO(tty = true, highWaterMark?: number) {
+  const stdout: string[] = []
+  const stderr: string[] = []
+  const raw: boolean[] = []
+  const launches: LaunchInfo[] = []
+  const signals = new EventEmitter()
+  const stdin = Object.assign(new PassThrough({ highWaterMark }), { setRawMode: (active: boolean) => raw.push(active) })
+  const io: CliProcessIO = {
+    stdin,
+    stdout: { write: (line) => stdout.push(line), rows: 24 },
+    stderr: { write: (line) => stderr.push(line), isTTY: tty },
+    cwd: () => "/current",
+    onLaunch: (info) => launches.push(info),
+    onSignal: (signal, handler) => {
+      signals.on(signal, handler)
+      return () => { signals.off(signal, handler) }
+    },
+  }
+  return { io, stdin, stdout, stderr, raw, signals, launches }
+}
+
+describe("CLI process loading and cancellation", () => {
+  test.each(["ascii", "utf8"])("a 1 MiB input flood has a bounded queue and explicit overflow during pending RPC (%s)", async (encoding) => {
+    const fake = fakeProcessIO(true, 1_024)
+    const chunk = Buffer.from(encoding === "ascii" ? "x".repeat(1_024) : "\u00e9".repeat(512))
+    let lists = 0
+    let written = 0
+    let abortedAt = 0
+    let backpressured = false
+    let timedOut = false
+    const code = await runCliProcess([], fake.io, ({ signal, onProjectionPending }) => ({
+      request: async <T>(operation: string) => {
+        if (operation === "status") return { capabilities: {} } as T
+        if (++lists === 1) {
+          setImmediate(() => fake.stdin.write("r"))
+          return [row()] as T
+        }
+        onProjectionPending(true)
+        return await new Promise<T>((_, reject) => {
+          const finish = (error: Error | DOMException) => {
+            clearTimeout(timer)
+            signal.removeEventListener("abort", abort)
+            onProjectionPending(false)
+            reject(error)
+          }
+          const abort = () => { abortedAt = written; finish(new DOMException("cancelled", "AbortError")) }
+          const timer = setTimeout(() => { timedOut = true; finish(new RpcTimeoutError()) }, 100)
+          signal.addEventListener("abort", abort, { once: true })
+          setImmediate(() => {
+            for (let index = 0; index < 1_024; index++) {
+              written += chunk.length
+              if (!fake.stdin.write(chunk)) { backpressured = true; break }
+            }
+          })
+        })
+      },
+    }))
+
+    expect({ abortedAt, backpressured, timedOut }).toEqual({ abortedAt: 17 * 1_024, backpressured: true, timedOut: false })
+    expect(written).toBeLessThanOrEqual(18 * 1_024)
+    expect(fake.stdin.readableLength).toBeLessThanOrEqual(1_024)
+    expect(code).toBe(1)
+    expect(fake.stderr.join("")).toBe("\r\x1b[2KLoading saved activity...\r\x1b[2Ksessions-track: input buffer exceeded 16384 bytes; aborting\n")
+    expect(fake.raw).toEqual([true, false])
+    expect(fake.stdout.filter((line) => line.startsWith("\x1b[2J"))).toHaveLength(1)
+    expect(fake.launches).toEqual([])
+    expect(fake.stdin.listenerCount("data")).toBe(0)
+    expect(fake.stdin.listenerCount("error")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test.each([true, false])("a fatal input error interrupts pending RPC and reports the original failure once (TTY %p)", async (tty) => {
+    const fake = fakeProcessIO(tty)
+    const original = new Error("stdin read failed")
+    const setRawMode = fake.stdin.setRawMode
+    fake.stdin.setRawMode = (active) => {
+      const result = setRawMode(active)
+      if (!active) fake.stdin.emit("error", new Error("teardown error"))
+      return result
+    }
+    let lists = 0
+    let aborted = false
+    let timedOut = false
+    const code = await runCliProcess([], fake.io, ({ signal, onProjectionPending }) => ({
+      request: async <T>(operation: string) => {
+        if (operation === "status") return { capabilities: {} } as T
+        if (++lists === 1) {
+          setImmediate(() => fake.stdin.write("r"))
+          return [row()] as T
+        }
+        onProjectionPending(true)
+        return await new Promise<T>((_, reject) => {
+          const finish = (error: Error | DOMException) => {
+            clearTimeout(timer)
+            signal.removeEventListener("abort", abort)
+            onProjectionPending(false)
+            reject(error)
+          }
+          const abort = () => { aborted = true; finish(new DOMException("cancelled", "AbortError")) }
+          const timer = setTimeout(() => { timedOut = true; finish(new RpcTimeoutError()) }, 100)
+          signal.addEventListener("abort", abort, { once: true })
+          setImmediate(() => {
+            fake.stdin.emit("error", original)
+            fake.stdin.emit("error", new Error("secondary input failure"))
+          })
+        })
+      },
+    }))
+
+    expect(aborted).toBe(true)
+    expect(timedOut).toBe(false)
+    expect(code).toBe(1)
+    expect(fake.stderr.join("")).toBe((tty ? "\r\x1b[2KLoading saved activity...\r\x1b[2K" : "") + "sessions-track: stdin read failed\n")
+    expect(fake.raw).toEqual([true, false])
+    expect(fake.stdout.filter((line) => line.startsWith("\x1b[2J"))).toHaveLength(1)
+    expect(fake.launches).toEqual([])
+    expect(fake.stdin.listenerCount("data")).toBe(0)
+    expect(fake.stdin.listenerCount("error")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test.each([
+    { mode: "normal", initial: false, signalName: undefined },
+    { mode: "priority", initial: false, signalName: undefined },
+    { mode: "normal", initial: true, signalName: "SIGINT" },
+    { mode: "normal", initial: true, signalName: "SIGTERM" },
+    { mode: "normal", initial: false, signalName: "SIGINT" },
+    { mode: "normal", initial: false, signalName: "SIGTERM" },
+  ])("interrupts pending loads and refreshes without waiting for the input loop (%j)", async ({ mode, initial, signalName }) => {
+    const fake = fakeProcessIO()
+    let firstList = true
+    let firstPriority = true
+    const calls: string[] = []
+    const code = await runCliProcess([], fake.io, ({ signal, onProjectionPending }) => ({
+      request: async <T>(operation: string) => {
+        calls.push(operation)
+        if (operation === "status") return { capabilities: {} } as T
+        if (operation === "list" && firstList && !initial) {
+          firstList = false
+          setImmediate(() => fake.stdin.write(mode === "normal" ? "r" : "p"))
+          return [row()] as T
+        }
+        if (operation === "list_priority" && firstPriority) {
+          firstPriority = false
+          setImmediate(() => fake.stdin.write("r"))
+          return [row()] as T
+        }
+        onProjectionPending(true)
+        return await new Promise<T>((_, reject) => {
+          const fail = (error: Error | DOMException) => {
+            clearTimeout(timer)
+            signal.removeEventListener("abort", abort)
+            onProjectionPending(false)
+            reject(error)
+          }
+          const abort = () => fail(new DOMException("cancelled", "AbortError"))
+          const timer = setTimeout(() => fail(new RpcTimeoutError()), 100)
+          signal.addEventListener("abort", abort, { once: true })
+          setImmediate(() => {
+            if (signalName) {
+              fake.signals.emit(signalName)
+              fake.signals.emit(signalName)
+            } else {
+              fake.stdin.write(Buffer.alloc(16 * 1_024, "x"))
+              fake.stdin.write("\x03")
+            }
+          })
+        })
+      },
+    }))
+
+    expect(code).toBe(0)
+    expect(fake.raw).toEqual(initial ? [] : [true, false])
+    expect(fake.stdout.filter((line) => line === "\x1b[?1049l")).toHaveLength(initial ? 0 : 1)
+    if (initial) expect(fake.stdout).toEqual([])
+    expect(fake.stderr.join("")).toBe("\r\x1b[2KLoading saved activity...\r\x1b[2K")
+    expect(fake.launches).toEqual([])
+    expect(calls).not.toContain("prepare_launch")
+    expect(fake.stdin.listenerCount("data")).toBe(0)
+    expect(fake.stdin.listenerCount("end")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test.each<{ tty: boolean; error?: Error | DOMException; code: number; diagnostic: string }>([
+    { tty: true, code: 0, diagnostic: "" },
+    { tty: false, code: 0, diagnostic: "" },
+    { tty: true, error: new SourceProjectionLoadingError(), code: 1, diagnostic: "sessions-track: saved activity is still loading; retry\n" },
+    { tty: false, error: new SourceProjectionLoadingError(), code: 1, diagnostic: "sessions-track: saved activity is still loading; retry\n" },
+    { tty: true, error: new RpcResponseError("SOURCE_PROJECTION_EXPIRED", "expired"), code: 1, diagnostic: "sessions-track: saved activity preparation expired; retry\n" },
+    { tty: true, error: new DOMException("cancelled", "AbortError"), code: 0, diagnostic: "" },
+  ])("clears loading before success/error/cancel and keeps redirected output clean (%#)", async ({ tty, error, code, diagnostic }) => {
+    const fake = fakeProcessIO(tty)
+    expect(await runCliProcess(["--list", "--all"], fake.io, ({ onProjectionPending }) => ({
+      request: async <T>(operation: string) => {
+        if (operation === "status") return { capabilities: {} } as T
+        onProjectionPending(true)
+        expect(fake.stdout).toEqual([])
+        expect(fake.raw).toEqual([])
+        try {
+          if (error) throw error
+          return [] as T
+        } finally {
+          onProjectionPending(false)
+        }
+      },
+    }))).toBe(code)
+    expect(stripAnsi(fake.stdout.join(""))).toBe(error ? "" : "No tracked sessions found.\n")
+    expect(fake.stderr.join("")).toBe((tty ? "\r\x1b[2KLoading saved activity...\r\x1b[2K" : "") + diagnostic)
+    expect(fake.raw).toEqual([])
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test("ordinary keys buffered during a refresh retain navigation and confirmed launch behavior", async () => {
+    const fake = fakeProcessIO()
+    let lists = 0
+    expect(await runCliProcess([], fake.io, ({ onProjectionPending }) => ({
+      request: async <T>(operation: string, args: Record<string, unknown>) => {
+        if (operation === "status") return { capabilities: {} } as T
+        if (operation === "prepare_launch") return { session_id: args.session_id, cwd: "/current", profile: "gen" } as T
+        if (++lists === 1) setImmediate(() => fake.stdin.write("r"))
+        else {
+          onProjectionPending(true)
+          fake.stdin.write(Buffer.alloc(16 * 1_024 - 3, "x"))
+          fake.stdin.write("j")
+          fake.stdin.write("o")
+          fake.stdin.write("y")
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          onProjectionPending(false)
+        }
+        return [row(), row({ session_id: "ses_second", title: "Second session" })] as T
+      },
+    }))).toBe(0)
+    expect(lists).toBe(2)
+    expect(fake.launches).toEqual([{ sessionId: "ses_second", cwd: "/current", profile: "gen" }])
+    expect(fake.raw).toEqual([true, false])
+    expect(fake.stdin.listenerCount("data")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test("cancellation during prepare_launch cannot publish launch data even if the fake reply succeeds", async () => {
+    const fake = fakeProcessIO()
+    expect(await runCliProcess([], fake.io, () => ({
+      request: async <T>(operation: string) => {
+        if (operation === "status") return { capabilities: {} } as T
+        if (operation === "prepare_launch") {
+          fake.signals.emit("SIGINT")
+          return { session_id: "ses_first", cwd: "/current", profile: "gen" } as T
+        }
+        setImmediate(() => { fake.stdin.write("o"); fake.stdin.write("y") })
+        return [row()] as T
+      },
+    }))).toBe(0)
+    expect(fake.launches).toEqual([])
+    expect(fake.raw).toEqual([true, false])
+    expect(fake.stdout.filter((line) => line === "\x1b[?1049l")).toHaveLength(1)
+    expect(fake.stderr).toEqual([])
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test("help and factory failure leave no input or signal listeners", async () => {
+    const fake = fakeProcessIO()
+    expect(await runCliProcess(["--help"], fake.io, () => ({ request: async () => { throw new Error("unexpected RPC") } }))).toBe(0)
+    expect(fake.stdout.join("")).toBe(HELP_GOLDEN)
+    expect(fake.stderr).toEqual([])
+    expect(fake.raw).toEqual([])
+    expect(fake.signals.eventNames()).toEqual([])
+    await expect(runCliProcess([], fake.io, () => { throw new Error("factory failed") })).rejects.toThrow("factory failed")
+    expect(fake.stdin.listenerCount("data")).toBe(0)
+    expect(fake.stdin.listenerCount("end")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+  })
+
+  test("idle stdin errors report once after terminal cleanup", async () => {
+    const fake = fakeProcessIO()
+    const error = new Error("input failed")
+    expect(await runCliProcess([], fake.io, () => ({
+      request: async <T>(operation: string) => {
+        if (operation === "status") return { capabilities: {} } as T
+        setImmediate(() => {
+          try { fake.stdin.emit("error", error) }
+          catch { fake.stdin.write("q") }
+        })
+        return [row()] as T
+      },
+    }))).toBe(1)
+    expect(fake.stderr).toEqual(["sessions-track: input failed\n"])
+    expect(fake.raw).toEqual([true, false])
+    expect(fake.stdin.listenerCount("error")).toBe(0)
+    expect(fake.signals.eventNames()).toEqual([])
+    expect(fake.launches).toEqual([])
+  })
+})
 
 describe("sessions-track interactive daemon flow", () => {
   test("interactive a hides migrated children while preserving Untitled roots", async () => {
@@ -539,14 +940,16 @@ describe("sessions-track interactive daemon flow", () => {
     expect(output).toContain("$8.25")
   })
 
-  test("prepares the selected launch through RPC before handing its preserved profile to the wrapper", async () => {
+  test("prepares the selected launch with its profile without resetting saved activity on reopening", async () => {
     const calls: Array<{ operation: string; args: Record<string, unknown> }> = []
+    let tracked = row({ profile: "gen", project: "/project", last_activity_at_unix_ms: 1_704_067_200_000 })
     const rpc: ReconcilerRpcClient = {
       request: async <T>(operation: string, args: Record<string, unknown>) => {
         calls.push({ operation, args })
         if (operation === "status") return { capabilities: {} } as T
-        if (operation === "list") return [row({ profile: "gen", project: "/project" })] as T
+        if (operation === "list") return [tracked] as T
         if (operation === "prepare_launch") {
+          tracked = { ...tracked, status: "reopen", updated_at_unix_ms: Date.now() }
           return { session_id: "ses_first", cwd: "/current", profile: "gen" } as T
         }
         throw new Error(`unexpected operation: ${operation}`)
@@ -554,11 +957,12 @@ describe("sessions-track interactive daemon flow", () => {
     }
     const launched: Array<{ sessionId: string; cwd: string; profile: string }> = []
     const lifecycle: string[] = []
+    const stdout: string[] = []
 
     const code = await runCli([], {
       rpc,
       cwd: () => "/current",
-      stdout: () => {},
+      stdout: (line) => stdout.push(stripAnsi(line)),
       stderr: () => {},
       interactive: {
         input: inputChunks("o", "y"),
@@ -577,28 +981,44 @@ describe("sessions-track interactive daemon flow", () => {
     ])
     expect(launched).toEqual([{ sessionId: "ses_first", cwd: "/current", profile: "gen" }])
     expect(lifecycle).toEqual(["enter", "exit"])
+
+    expect(await runCli(["--list"], {
+      rpc,
+      cwd: () => "/current",
+      stdout: (line) => stdout.push(stripAnsi(line)),
+      stderr: () => {},
+    })).toBe(0)
+    expect(stdout[0]).toContain(formatTime("2024-01-01 00:00:00"))
+    expect(stdout.at(-1)).toContain(formatTime("2024-01-01 00:00:00"))
+    expect(stdout.at(-1)).toContain("REOPEN")
+    expect(stdout.join("")).not.toContain("just now")
   })
 
-  test("writes a Tab status change through RPC and keeps the TUI lifecycle balanced", async () => {
+  test("writes a Tab status change without resetting activity after a mapped refresh", async () => {
     const calls: Array<{ operation: string; args: Record<string, unknown> }> = []
+    let tracked = row({ status: "open", last_activity_at_unix_ms: 1_704_067_200_000 })
     const rpc: ReconcilerRpcClient = {
       request: async <T>(operation: string, args: Record<string, unknown>) => {
         calls.push({ operation, args })
         if (operation === "status") return { capabilities: {} } as T
-        if (operation === "list") return [row({ status: "open" })] as T
-        if (operation === "set_status") return row({ status: "stash" }) as T
+        if (operation === "list") return [tracked] as T
+        if (operation === "set_status") {
+          tracked = { ...tracked, status: "stash", updated_at_unix_ms: Date.now() }
+          return tracked as T
+        }
         throw new Error(`unexpected operation: ${operation}`)
       },
     }
     const lifecycle: string[] = []
+    const stdout: string[] = []
 
     const code = await runCli([], {
       rpc,
       cwd: () => "/current",
-      stdout: () => {},
+      stdout: (line) => stdout.push(stripAnsi(line)),
       stderr: () => {},
       interactive: {
-        input: inputChunks("\t", "q"),
+        input: inputChunks("\t", "r", "q"),
         rows: 24,
         enter: () => lifecycle.push("enter"),
         exit: () => lifecycle.push("exit"),
@@ -610,8 +1030,42 @@ describe("sessions-track interactive daemon flow", () => {
       { operation: "status", args: {} },
       { operation: "list", args: { project: "/current" } },
       { operation: "set_status", args: { session_id: "ses_first", status: "stash" } },
+      { operation: "status", args: {} },
+      { operation: "list", args: { project: "/current" } },
     ])
     expect(lifecycle).toEqual(["enter", "exit"])
+    expect(stdout).toHaveLength(3)
+    for (const frame of stdout) {
+      expect(frame).toContain(formatTime("2024-01-01 00:00:00"))
+      expect(frame).not.toContain("just now")
+    }
+  })
+
+  test("new saved activity advances the displayed age on refresh without changing tracker updated time", async () => {
+    const tracked = row({ last_activity_at_unix_ms: 1_704_067_200_000 })
+    const stdout: string[] = []
+    const code = await runCli([], {
+      rpc: new FakeRpc([tracked]),
+      cwd: () => "/current",
+      stdout: (line) => stdout.push(stripAnsi(line)),
+      stderr: () => {},
+      interactive: {
+        input: (async function* () {
+          tracked.last_activity_at_unix_ms = Date.now()
+          yield "r"
+          yield "q"
+        })(),
+        rows: 24,
+        enter: () => {},
+        exit: () => {},
+      },
+    })
+
+    expect(code).toBe(0)
+    expect(stdout).toHaveLength(2)
+    expect(stdout[0]).toContain(formatTime("2024-01-01 00:00:00"))
+    expect(stdout[1]).toContain("just now")
+    expect(tracked.updated_at_unix_ms).toBe(1_704_067_200_000)
   })
 
   test("writes Tab status through RPC for the selected filtered row rather than its unfiltered index", async () => {
@@ -654,21 +1108,25 @@ describe("sessions-track interactive daemon flow", () => {
 
   test("loads live priority rows and sends the preserved Alt-k priority increment through RPC", async () => {
     const calls: Array<{ operation: string; args: Record<string, unknown> }> = []
+    let tracked = row({ priority: 2, last_activity_at_unix_ms: 1_704_067_200_000 })
     const rpc: ReconcilerRpcClient = {
       request: async <T>(operation: string, args: Record<string, unknown>) => {
         calls.push({ operation, args })
         if (operation === "status") return { capabilities: {} } as T
-        if (operation === "list") return [row()] as T
-        if (operation === "list_priority") return [row({ priority: 2 })] as T
-        if (operation === "set_priority") return row({ priority: 3 }) as T
+        if (operation === "list" || operation === "list_priority") return [tracked] as T
+        if (operation === "set_priority") {
+          tracked = { ...tracked, priority: 3, updated_at_unix_ms: Date.now() }
+          return tracked as T
+        }
         throw new Error(`unexpected operation: ${operation}`)
       },
     }
 
+    const stdout: string[] = []
     const code = await runCli([], {
       rpc,
       cwd: () => "/current",
-      stdout: () => {},
+      stdout: (line) => stdout.push(stripAnsi(line)),
       stderr: () => {},
       interactive: {
         input: inputChunks("p", "\x1bk", "q"),
@@ -688,6 +1146,13 @@ describe("sessions-track interactive daemon flow", () => {
       { operation: "status", args: {} },
       { operation: "list_priority", args: { project: null, cwd: null } },
     ])
+    expect(stdout).toHaveLength(3)
+    for (const frame of stdout) {
+      expect(frame).toContain(formatTime("2024-01-01 00:00:00"))
+      expect(frame).not.toContain("just now")
+    }
+    expect(stdout[1]).toContain("[p:2]")
+    expect(stdout[2]).toContain("[p:3]")
   })
 
   test("renders the current interactive header, cost column, keybindings, and footer from fake RPC rows", async () => {

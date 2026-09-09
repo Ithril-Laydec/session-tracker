@@ -18,18 +18,81 @@ confirms the new durable intent. The CLI renders daemon RPC rows and submits RPC
 commands. Neither path reads or writes tracker SQLite state, creates a trigger
 file, derives a legacy wait state, or owns terminal-open state.
 
-## Title projection boundary
+Precise deferred collection source SQL runs on a worker; SWR foreground reads
+only current titles and indexed message creation, without waiting for that worker.
+The actor retains tracker-state and snapshot authority.
 
-For every title-bearing daemon query, the production title resolver is mandatory:
-it projects titles at query time from the configured OpenCode database through a
-read-only batch lookup. OpenCode is authoritative, so the query collects unique
-session IDs and resolves them in one source query rather than issuing N+1
-per-row reads.
+## Title and activity projection boundary
 
-Paged queries resolve titles before creating their immutable snapshot; cursor
-continuations return that resolved snapshot. `intent_session.title` remains
-populated for rollback compatibility, but is not part of normal title
-projection and cannot be used as a fallback.
+For title-bearing daemon queries, the production resolver is mandatory: it
+projects titles and, for session views, saved activity at query time from the
+configured OpenCode database via read-only, batched lookups of unique session
+IDs, never N+1 per-row reads. The precise path binds titles, activity, and revision
+signatures to one source read snapshot; SWR relaxes only activity freshness.
+Restore remains title-only; historical import is unchanged.
+
+Paged session queries freeze both before creating their immutable snapshot;
+cursor continuations return that snapshot. `intent_session.title` remains
+populated for rollback compatibility only, never as a title fallback.
+
+RPC exposes `last_activity_at_unix_ms` (`integer|null`) separately from
+`updated_at_unix_ms` (UI: `updated_at`); ordering/navigation are unchanged.
+Activity uses saved message and assistant text/reasoning/tool milestones,
+including SQL `message.time_created`, which preserves source message creation.
+It excludes all SQL `time_updated`, `part.time_created`, and all generic session
+timestamps.
+There is no tracker schema migration, persisted activity column, or publisher
+protocol change.
+
+For precise activity, the on-demand `SourceReader` worker owns a persistent
+read-only connection and an in-memory scalar cache; no historical JSON payloads
+are retained. Unchanged
+warm requests extract no historical JSON; cached event-backed histories need
+recomputation only when dirty. Signatures cover source generation, existence,
+event sequence/current head, and message/part counts. Generation includes
+path/file and schema/migration identity. Eventless or inconsistent-head histories
+revalidate on same-connection `PRAGMA data_version` changes, so source commits
+can force legacy rescans. SQL `time_updated` is not an invalidation heuristic.
+Bind proofs to the actual snapshot, never a later `data_version`; return the
+coherent snapshot without waiting for commits to stop, then revalidate next time.
+External SQL edits preserving every supported revision marker are not covered.
+Proof-cache entries plus staging have a 32 MiB accounted budget, not a total
+SQLite RSS cap. Eviction means recomputation, not `null`; `null` means verified
+absence of history or valid milestones, never pending work or errors. Source
+unavailability still fails closed rather than serving cached values.
+
+Default CLI collections prefer strict `capabilities.source_activity_swr_v1: true`
+and send only `allow_stale_activity` on `list`/`list_priority`/`match_prefix` starts
+and their paged forms with absent/null cursors. They never combine it with
+`allow_source_pending`. Foreground results retain current status, location, order,
+and titles; approximate activity is the maximum of a last-known hint and indexed
+latest-message creation. Missing/no-message sessions return null. No historical
+JSON extraction, worker wait, public ticket, polling, or loading callback is used.
+
+Bounded in-memory hints are namespaced by source-file/schema generation. Coalesced
+background batches of up to 64 IDs replace hints, including lower values, without
+blocking foreground reads on capacity. Restart clears hints; indexed creation
+provides the initial fallback with no additional database or persisted file.
+
+Clients falling back from SWR, or requesting precise activity explicitly,
+negotiate optional `capabilities.source_projection_v1` via `status`
+and set `allow_source_pending` only at `list`/`list_priority`/`match_prefix` starts,
+including paged starts without a cursor. Admission returns
+`SOURCE_PROJECTION_PENDING` with a ticket; `projection_result` returns pending
+or the original completed payload. Poll every 250 ms within one 30-second
+preparation budget; each exchange retains its two-second deadline. Pending or
+expiry never replays the original request. Legacy collections keep their existing
+path and timeouts; details, mutations, restores/imports, and cursor continuations
+are unchanged. Already-loaded plugin commands never opt in or handle pending.
+
+Admission reserves one of four ticket/in-flight slots before capturing rows,
+bounded to 8 MiB per job and 32 MiB total. Tickets expire 60 seconds after
+admission; polls do not extend TTL. Completed replies are capped at 64 KiB.
+The actor finalizes each result once in captured row order; polls cannot reread
+history or recreate page snapshots. Client cancellation stops waiting, not a
+rollback or guaranteed server-job cancellation; server work remains TTL-bounded.
+Source failures retain `TITLE_SOURCE_UNAVAILABLE`; unknown/expired tickets use
+`SOURCE_PROJECTION_EXPIRED`, never a missing activity timestamp.
 
 ## TypeScript runtime graph
 
@@ -119,6 +182,6 @@ No process action occurs as part of package tests or migration code.
   references while preserving the publisher/RPC package graph.
 - Rust tests cover the reducer, schema-v6 lifecycle migration, validated handoff,
   grace deadlines, liveness death, read-only historical backfill, atomic
-  retry/rollback, inert historical records, and title projection through injected
-  resolvers or temporary OpenCode databases. Tests never use an active OpenCode
-  database.
+  retry/rollback, inert historical records, and title/activity projection through
+  injected resolvers or temporary OpenCode databases. Tests never use a real
+  OpenCode database.

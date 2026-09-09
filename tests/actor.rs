@@ -3172,6 +3172,8 @@ fn title_source_unavailable_reply(actor: &mut Actor, operation: RpcOperation) ->
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation,
                 reply: reply_sender,
@@ -3311,6 +3313,8 @@ fn list_rpc_returns_the_source_title_without_mutating_the_durable_local_title() 
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::List { project: None },
                 reply: reply_sender,
@@ -3387,6 +3391,8 @@ fn match_prefix_rpc_resolves_titles_in_one_batch_without_mutating_local_titles()
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::MatchPrefix {
                     prefix: "ses-".into(),
@@ -3478,6 +3484,8 @@ fn list_priority_rpc_resolves_titles_in_one_batch_without_mutating_local_titles(
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::ListPriority {
                     project: None,
@@ -3556,6 +3564,8 @@ fn session_detail_rpc_resolves_titles_in_one_batch_without_mutating_local_titles
         actor
             .handle(
                 Command::Rpc {
+                    allow_source_pending: None,
+                    allow_stale_activity: None,
                     request_id: REQUEST_ID.into(),
                     operation: RpcOperation::SessionDetail {
                         session_id: session_id.into(),
@@ -3644,6 +3654,8 @@ fn restore_candidates_rpc_resolves_titles_in_one_batch_without_mutating_local_ti
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::RestoreCandidates {},
                 reply: reply_sender,
@@ -3719,6 +3731,8 @@ fn set_status_rpc_resolves_titles_in_one_batch_without_mutating_local_titles() {
         actor
             .handle(
                 Command::Rpc {
+                    allow_source_pending: None,
+                    allow_stale_activity: None,
                     request_id: REQUEST_ID.into(),
                     operation: RpcOperation::SetStatus {
                         session_id: session_id.into(),
@@ -3782,6 +3796,8 @@ fn set_priority_rpc_resolves_titles_in_one_batch_without_mutating_local_titles()
         actor
             .handle(
                 Command::Rpc {
+                    allow_source_pending: None,
+                    allow_stale_activity: None,
                     request_id: REQUEST_ID.into(),
                     operation: RpcOperation::SetPriority {
                         session_id: session_id.into(),
@@ -3847,6 +3863,8 @@ fn swap_priority_rpc_resolves_titles_in_one_batch_without_mutating_local_titles(
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::SwapPriority {
                     first: PriorityExpectation {
@@ -3911,6 +3929,8 @@ fn default_constructor_list_rpc_preserves_the_local_title() {
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: REQUEST_ID.into(),
                 operation: RpcOperation::List { project: None },
                 reply: reply_sender,

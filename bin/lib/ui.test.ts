@@ -5,6 +5,7 @@ import {
   formatTime,
   formatCost,
   formatRow,
+  formatPriorityRow,
   renderHeader,
   renderFooterCount,
   renderConfirmation,
@@ -142,6 +143,25 @@ describe("session visibility", () => {
     created_at: "2024-01-01T10:00:00",
     updated_at: new Date().toISOString().replace("Z", "").substring(0, 19),
   }
+
+  test("normal and priority rows display saved activity instead of tracker updates", () => {
+    const row = { ...session, last_activity_at: "2024-01-01 00:00:00" }
+    for (const line of [formatRow(row, false, false), formatRow(row, false, true), formatPriorityRow(row, false, 0)]) {
+      expect(stripAnsi(line)).toContain(formatTime(row.last_activity_at))
+      expect(stripAnsi(line)).not.toContain("just now")
+    }
+  })
+
+  test.each([undefined, "", "not-a-date"])("normal and priority rows dim unavailable activity %p without a fallback", (activity) => {
+    const row = { ...session, last_activity_at: activity }
+    for (const selected of [false, true]) {
+      for (const line of [formatRow(row, selected, false), formatRow(row, selected, true), formatPriorityRow(row, selected, 0)]) {
+        expect(line).toContain(`\x1b[2m${"-".padEnd(18)}\x1b[0m`)
+        expect(stripAnsi(line)).not.toContain("just now")
+        expect(stripAnsi(line)).not.toContain("NaN")
+      }
+    }
+  })
 
   test("formatRow does not show session ID", () => {
     const line = formatRow(session, false, true)

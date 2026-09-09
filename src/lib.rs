@@ -1,3 +1,4 @@
+mod activity_hints;
 pub mod actor;
 pub mod collectors;
 pub mod config;
@@ -6,7 +7,9 @@ pub mod import;
 pub mod ipc;
 pub mod migration;
 pub mod paging;
+pub mod projection;
 pub mod rpc;
 pub mod service;
 pub mod snapshot;
+pub mod source;
 pub mod store;

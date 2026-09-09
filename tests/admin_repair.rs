@@ -80,6 +80,8 @@ fn actor_rpc(actor: &mut Actor, request_id: &str, confirmation: &str) -> ReplyEn
     actor
         .handle(
             Command::Rpc {
+                allow_source_pending: None,
+                allow_stale_activity: None,
                 request_id: request_id.into(),
                 operation: RpcOperation::RepairRootBackfillTimestampsV1 {
                     confirmation: confirmation.into(),

@@ -39,16 +39,41 @@ Use fake Unix daemons and temporary SQLite fixtures. Never start a real daemon,
 OpenCode, i3, Kitty, Polybar, restore, or workspace script as part of automated
 tests.
 
-## Title projection
+## Title and activity projection
 
 Daemon title-bearing queries must use the mandatory production resolver to read
-the configured OpenCode database read-only. Resolve each operation's unique
-session IDs in one batch query, never with N+1 row reads, and resolve paged rows
-before creating their snapshots. Keep `intent_session.title` populated only for
-rollback compatibility; it is not a query-time title source or fallback.
+the configured OpenCode database read-only. Batch unique session IDs without
+N+1 reads; bind precise titles and saved activity to the same source read snapshot
+before freezing paged rows. Default SWR relaxes activity freshness only; tracker
+status/location/order and source titles must remain current. Keep
+`intent_session.title` for rollback only, never as a title fallback. Activity uses
+SQL `message.time_created` because it
+preserves source message creation, but excludes all SQL `time_updated`,
+`part.time_created`, and all generic session timestamps. Do not extend
+title-only restore or historical import with activity.
+
+Prefer strict `source_activity_swr_v1: true` and send only `allow_stale_activity`
+on eligible collection starts; never combine it with `allow_source_pending`.
+Missing/false/malformed SWR capabilities retain precise/pending or legacy behavior.
+SWR uses the maximum of a generation-scoped hint and indexed message creation,
+with null for missing/no-message sessions. Foreground must not read historical
+JSON or wait for workers; coalesced 64-ID background batches replace/lower hints.
+Hints are memory-only; restart uses the indexed fallback, not another DB/file.
+Preserve the precise API, two-second exchanges, and its 30-second preparation
+budget. Fake-daemon tests must prove SWR never polls, shows loading, or replays
+an original read after an unexpected pending reply.
+
+Cache proofs must match the source transaction; never use SQL `time_updated`
+as an invalidation shortcut. Keep the cache on-demand, in-memory, and bounded.
+Cover unchanged warm reads without historical JSON, dirty event heads, eventless
+delete/re-import, file/schema replacement, and commits around snapshot acquisition.
+Use blocked fake workers and Unix/IO fakes to prove actor responsiveness, ticket
+admission/in-flight bounds, expiry, no replay, one-time paging, and Ctrl+C cleanup.
+Keep loading callbacks silent by default and out of plugins; TTY progress goes
+only to stderr. Preserve queued input or fail cleanly, never silently drop it.
 
 Tests must inject hermetic resolvers or use temporary OpenCode databases. Never
-read an active OpenCode database in tests.
+read a real OpenCode database in tests.
 
 ## TypeScript modules
 

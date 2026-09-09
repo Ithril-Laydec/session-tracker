@@ -2,12 +2,13 @@
 
 import { writeFileSync } from "node:fs"
 import { formatLaunchLine } from "./lib/core"
-import { runCli, type InteractiveTerminal } from "./lib/cli"
+import { runCliProcess } from "./lib/cli"
 import {
   DaemonUnavailableError,
   resolveReconcilerSocket,
   UnixReconcilerRpcClient,
   type ReconcilerRpcClient,
+  type UnixReconcilerRpcOptions,
 } from "./lib/rpc"
 
 function launchFileFrom(args: string[]): string | null {
@@ -15,58 +16,23 @@ function launchFileFrom(args: string[]): string | null {
   return index === -1 ? null : args[index + 1] ?? null
 }
 
-function processTerminal(): InteractiveTerminal {
-  let cleaned = false
-  const exit = () => {
-    if (cleaned) return
-    cleaned = true
-    process.stdout.write("\x1b[?25h")
-    process.stdout.write("\x1b[?1049l")
-    process.stdin.setRawMode(false)
-    process.stdin.pause()
-  }
-  process.on("SIGINT", () => {
-    exit()
-    process.exit(0)
-  })
-  process.on("SIGTERM", () => {
-    exit()
-    process.exit(0)
-  })
-
-  return {
-    input: (async function* () {
-      for await (const chunk of process.stdin) yield Buffer.from(chunk).toString()
-    })(),
-    rows: process.stdout.rows || 24,
-    enter: () => {
-      process.stdout.write("\x1b[?1049h")
-      process.stdin.setRawMode(true)
-      process.stdin.resume()
-      process.stdout.write("\x1b[?25l")
-    },
-    exit,
-  }
-}
-
-function rpcClient(): ReconcilerRpcClient {
+function rpcClient(hooks: Pick<UnixReconcilerRpcOptions, "signal" | "onProjectionPending">): ReconcilerRpcClient {
   const socketPath = resolveReconcilerSocket(process.env)
-  if (socketPath) return new UnixReconcilerRpcClient({ socketPath })
-  return {
-    request: async () => {
-      throw new DaemonUnavailableError()
-    },
-  }
+  if (socketPath) return new UnixReconcilerRpcClient({ socketPath, ...hooks })
+  return { request: async () => { throw new DaemonUnavailableError() } }
 }
 
 const args = process.argv.slice(2)
 const launchFile = launchFileFrom(args)
-const code = await runCli(args, {
-  rpc: rpcClient(),
+process.exitCode = await runCliProcess(args, {
+  stdin: process.stdin,
+  stdout: process.stdout,
+  stderr: process.stderr,
   cwd: () => process.cwd(),
-  stdout: (line) => process.stdout.write(line),
-  stderr: (line) => process.stderr.write(line),
-  interactive: processTerminal(),
+  onSignal: (signal, handler) => {
+    process.on(signal, handler)
+    return () => { process.off(signal, handler) }
+  },
   onLaunch: (info) => {
     if (launchFile) {
       writeFileSync(launchFile, formatLaunchLine(info))
@@ -74,5 +40,4 @@ const code = await runCli(args, {
     }
     console.log(`\nOC_PROFILE=${info.profile} opencode --session "${info.sessionId}"  # in ${info.cwd}`)
   },
-})
-process.exitCode = code
+}, rpcClient)

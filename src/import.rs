@@ -11,6 +11,7 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
+use crate::source::{FastSessionMetadata, SourceError};
 use crate::store::{Store, StoreError};
 
 #[cfg(test)]
@@ -206,7 +207,7 @@ impl<'a, R: OpenCodePageReader> CutoverOpenCodeSource for InjectedCutoverOpenCod
 
 #[derive(Debug)]
 pub struct OpenCodeSqlitePageReader {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 impl OpenCodeSqlitePageReader {
@@ -265,8 +266,160 @@ pub fn read_session_titles(
     reader.read_titles(session_ids)
 }
 
+/// Projects display-only source data in one WAL-visible snapshot. Restore and
+/// historical import keep their title/session-only source requirements.
+pub fn read_session_rows(
+    path: &Path,
+    rows: &mut [crate::rpc::SessionRow],
+) -> Result<(), OpenCodeSourceError> {
+    let reader = OpenCodeSqlitePageReader::open(path)?;
+    let ids = rows.iter().map(|row| row.session_id.clone()).collect();
+    let titles = reader.read_titles(&ids)?;
+    let activity = reader.read_activity(&ids)?;
+    for row in rows {
+        row.title = titles.get(&row.session_id).cloned().unwrap_or_default();
+        row.last_activity_at_unix_ms = titles
+            .contains_key(&row.session_id)
+            .then(|| activity.get(&row.session_id).copied())
+            .flatten();
+    }
+    Ok(())
+}
+
 impl OpenCodeSqlitePageReader {
-    fn read_titles(
+    pub(crate) fn read_fast_metadata(
+        &self,
+        ids: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, FastSessionMetadata>, SourceError> {
+        validate_source_columns(
+            &self.connection,
+            "message",
+            &[
+                ("id", "TEXT"),
+                ("session_id", "TEXT"),
+                ("time_created", "INTEGER"),
+            ],
+        )?;
+        let mut result = BTreeMap::new();
+        let mut bytes = 0;
+        let ids: Vec<_> = ids.iter().collect();
+        for chunk in ids.chunks(64) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT s.id, s.title,
+                    (SELECT m.time_created FROM message m WHERE m.session_id=s.id
+                     ORDER BY m.time_created DESC, m.id DESC LIMIT 1),
+                    EXISTS(SELECT 1 FROM message presence WHERE presence.session_id=s.id)
+                 FROM session s WHERE s.id IN ({placeholders})"
+            );
+            let mut statement = self.connection.prepare(&sql)?;
+            let mut rows = statement.query(rusqlite::params_from_iter(chunk))?;
+            while let Some(row) = rows.next()? {
+                let id = decode_required_text(row, 0, "id")?;
+                let title = decode_required_text(row, 1, "title")?;
+                // Validate only the indexed newest candidate, without walking older history.
+                let latest = match row.get_ref(2)? {
+                    ValueRef::Integer(value) if (0..=8_640_000_000_000_000).contains(&value) => {
+                        Some(value)
+                    }
+                    _ => None,
+                };
+                bytes += id.len() + title.len() + std::mem::size_of::<FastSessionMetadata>() + 64;
+                if bytes > crate::paging::MAX_SNAPSHOT_BYTES {
+                    return Err(SourceError::ResourceExhausted);
+                }
+                result.insert(
+                    id,
+                    FastSessionMetadata {
+                        title,
+                        has_messages: row.get(3)?,
+                        latest_message_created_at_unix_ms: latest,
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn read_activity(
+        &self,
+        session_ids: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, i64>, OpenCodeSourceError> {
+        for (table, required) in [
+            (
+                "message",
+                &[
+                    ("id", "TEXT"),
+                    ("session_id", "TEXT"),
+                    ("time_created", "INTEGER"),
+                    ("data", "TEXT"),
+                ][..],
+            ),
+            (
+                "part",
+                &[
+                    ("session_id", "TEXT"),
+                    ("message_id", "TEXT"),
+                    ("data", "TEXT"),
+                ][..],
+            ),
+        ] {
+            validate_source_columns(&self.connection, table, required)?;
+        }
+        if session_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let placeholders = std::iter::repeat_n("?", session_ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        // SQLite can label oversized JSON integers as integer but return REAL.
+        // Check both types before MAX; the Date limit is stricter than JS's safe integer limit.
+        // Materialize only [role, completion] and [type, status, text start/end, tool start/end],
+        // not the potentially large message metadata or part output/text.
+        let query = format!(
+            "WITH messages AS MATERIALIZED (
+                 SELECT id, session_id, time_created,
+                     CASE WHEN typeof(data) = 'text' AND json_valid(data)
+                       THEN json_extract(data, '$.role', '$.time.completed') ELSE '[]' END AS meta
+                 FROM message WHERE session_id IN ({placeholders})
+             ), parts AS MATERIALIZED (
+                 SELECT p.session_id,
+                     CASE WHEN typeof(p.data) = 'text' AND json_valid(p.data)
+                       THEN json_extract(p.data, '$.type', '$.state.status', '$.time.start', '$.time.end',
+                                         '$.state.time.start', '$.state.time.end') ELSE '[]' END AS meta
+                 FROM part p JOIN messages m ON p.message_id = m.id AND p.session_id = m.session_id
+                 WHERE p.session_id IN (SELECT session_id FROM messages)
+                   AND json_extract(m.meta, '$[0]') = 'assistant'
+             ), candidates(session_id, value, kind) AS (
+                 SELECT session_id, time_created, typeof(time_created) FROM messages
+                 WHERE json_extract(meta, '$[0]') IN ('user','assistant')
+                 UNION ALL
+                 SELECT m.session_id, t.value, t.type FROM messages m, json_each(m.meta) t
+                 WHERE json_extract(m.meta, '$[0]') = 'assistant' AND t.key = 1
+                 UNION ALL
+                 SELECT p.session_id, t.value, t.type FROM parts p, json_each(p.meta) t
+                 WHERE (json_extract(p.meta, '$[0]') IN ('text','reasoning') AND t.key IN (2,3))
+                    OR (json_extract(p.meta, '$[0]') = 'tool'
+                        AND ((t.key = 4 AND json_extract(p.meta, '$[1]') IN ('running','completed','error'))
+                          OR (t.key = 5 AND json_extract(p.meta, '$[1]') IN ('completed','error'))))
+             )
+             SELECT session_id, MAX(value) FROM candidates
+             WHERE kind = 'integer' AND typeof(value) = 'integer'
+               AND value BETWEEN 0 AND 8640000000000000
+             GROUP BY session_id"
+        );
+        let mut statement = self.connection.prepare(&query)?;
+        let activity = statement
+            .query_map(rusqlite::params_from_iter(session_ids), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(activity)
+    }
+
+    pub(crate) fn read_titles(
         &self,
         session_ids: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, String>, OpenCodeSourceError> {
@@ -396,7 +549,7 @@ pub fn opencode_database_path(
     Ok(data_home.join("opencode/opencode.db"))
 }
 
-fn validate_opencode_source(connection: &Connection) -> Result<(), OpenCodeSourceError> {
+pub(crate) fn validate_opencode_source(connection: &Connection) -> Result<(), OpenCodeSourceError> {
     let migration_columns = table_columns(connection, "migration")?;
     validate_column(&migration_columns, "migration", "id", "TEXT", false, true)?;
     validate_column(
@@ -469,6 +622,27 @@ struct SourceColumn {
     primary_key: bool,
 }
 
+fn validate_source_columns(
+    connection: &Connection,
+    table: &'static str,
+    required: &[(&'static str, &str)],
+) -> Result<(), OpenCodeSourceError> {
+    let columns = table_columns(connection, table)?;
+    for &(name, kind) in required {
+        if !columns
+            .iter()
+            .any(|column| column.name == name && column.declared_type.eq_ignore_ascii_case(kind))
+        {
+            return Err(OpenCodeSourceError::IncompatibleSchema {
+                table,
+                column: Some(name),
+                violation: OpenCodeSchemaViolation::WrongColumnContract,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn table_columns(
     connection: &Connection,
     table: &'static str,
@@ -476,6 +650,8 @@ fn table_columns(
     let query = match table {
         "migration" => "PRAGMA table_info(migration)",
         "session" => "PRAGMA table_info(session)",
+        "message" => "PRAGMA table_info(message)",
+        "part" => "PRAGMA table_info(part)",
         _ => unreachable!("only trusted source table names are inspected"),
     };
     let mut statement = connection.prepare(query)?;
@@ -2720,5 +2896,249 @@ mod tests {
             1
         );
         remove_opencode_fixture(&path);
+    }
+
+    #[test]
+    fn activity_projection_batches_duplicate_ids_and_keeps_title_reads_batched() {
+        let path = opencode_path("activity-query-count");
+        let source = create_opencode_source(&path);
+        source
+            .execute_batch(include_str!("../tests/fixtures/activity-schema.sql"))
+            .unwrap();
+        let mut store = Store::in_memory(0).unwrap();
+        for (id, time) in [("ses-first", 10), ("ses-second", 20)] {
+            source
+                .execute(
+                    "INSERT INTO session VALUES (?1,NULL,'/project',?1,0,1,1)",
+                    [id],
+                )
+                .unwrap();
+            source
+                .execute(
+                    "INSERT INTO message(id,session_id,time_created,data) VALUES (?1,?1,?2,?3)",
+                    rusqlite::params![id, time, r#"{"role":"user"}"#],
+                )
+                .unwrap();
+            store.ensure_session(id, 0).unwrap();
+        }
+        let mut rows = store.list(None).unwrap();
+        rows.push(rows[0].clone());
+        super::start_title_query_trace();
+        super::read_session_rows(&path, &mut rows).unwrap();
+        let queries = super::take_title_query_trace();
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|query| query.starts_with("SELECT id, title FROM session WHERE id IN"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            queries
+                .iter()
+                .filter(|query| query.starts_with("WITH messages AS MATERIALIZED"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.last_activity_at_unix_ms)
+                .collect::<Vec<_>>(),
+            vec![Some(10), Some(20), Some(10)]
+        );
+        drop(source);
+        remove_opencode_fixture(&path);
+    }
+
+    #[test]
+    fn activity_projection_uses_session_index_with_unrelated_part_history() {
+        let path = opencode_path("activity-session-index");
+        let source = create_opencode_source(&path);
+        source
+            .execute_batch(include_str!("../tests/fixtures/activity-schema.sql"))
+            .unwrap();
+        source.execute_batch(
+            r#"INSERT INTO session VALUES ('ses-selected',NULL,'/project','Selected',0,1,1),
+                                         ('ses-unrelated',NULL,'/history','Unrelated',0,1,1);
+               INSERT INTO message(id,session_id,time_created,data)
+                   VALUES ('selected','ses-selected',10,'{"role":"assistant"}');
+               INSERT INTO part(id,session_id,message_id,data)
+                   VALUES ('selected','ses-selected','selected','{"type":"text","time":{"end":20}}');
+               WITH RECURSIVE history(n) AS (
+                   VALUES(1) UNION ALL SELECT n+1 FROM history WHERE n < 10000
+               ) INSERT INTO message(id,session_id,time_created,data)
+                   SELECT 'old-'||n,'ses-unrelated',999999,'{"role":"assistant"}' FROM history;
+               INSERT INTO part(id,session_id,message_id,data)
+                   SELECT id,session_id,id,'{"type":"text","time":{"end":999999}}'
+                   FROM message WHERE session_id='ses-unrelated';"#,
+        ).unwrap();
+        let mut store = Store::in_memory(0).unwrap();
+        store.ensure_session("ses-selected", 0).unwrap();
+        let mut rows = store.list(None).unwrap();
+        super::start_title_query_trace();
+        super::read_session_rows(&path, &mut rows).unwrap();
+        let queries = super::take_title_query_trace();
+        assert_eq!(rows[0].last_activity_at_unix_ms, Some(20));
+
+        let query = queries
+            .iter()
+            .find(|query| query.starts_with("WITH messages AS MATERIALIZED"))
+            .unwrap();
+        let plan = source
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let version: String = source
+            .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+            .unwrap();
+        println!("SQLite {version} activity plan:\n{}", plan.join("\n"));
+        assert!(
+            plan.iter().any(|step| {
+                step.contains("SEARCH p USING INDEX part_session_id_idx")
+                    && step.contains("session_id=?")
+            }),
+            "base part access must use the session index, not scan unrelated history"
+        );
+        drop(source);
+        remove_opencode_fixture(&path);
+    }
+
+    #[test]
+    fn activity_projection_materializes_only_compact_milestones() {
+        let path = opencode_path("activity-compact-payloads");
+        let source = create_opencode_source(&path);
+        source
+            .execute_batch(include_str!("../tests/fixtures/activity-schema.sql"))
+            .unwrap();
+        source.execute_batch("BEGIN").unwrap();
+        let mut store = Store::in_memory(0).unwrap();
+        let mut expected = std::collections::BTreeMap::new();
+        for index in 0..64 {
+            let id = format!("ses-{index:02}");
+            source
+                .execute(
+                    "INSERT INTO session VALUES (?1,NULL,'/project',?1,0,1,1)",
+                    [&id],
+                )
+                .unwrap();
+            store.ensure_session(&id, 0).unwrap();
+            expected.insert(id.clone(), 1000 + index);
+            for role in ["user", "assistant"] {
+                let message = format!("{id}-{role}");
+                let data = serde_json::json!({"role":role,"time":{"completed":300+index},"metadata":"m".repeat(1024)});
+                source
+                    .execute(
+                        "INSERT INTO message(id,session_id,time_created,data) VALUES (?1,?2,?3,?4)",
+                        rusqlite::params![message, id, 100 + index, data.to_string()],
+                    )
+                    .unwrap();
+                for part in 0..4 {
+                    let data = match part {
+                        0 => {
+                            serde_json::json!({"type":"text","text":"x".repeat(8192),"time":{"start":400+index,"end":500+index}})
+                        }
+                        1 => {
+                            serde_json::json!({"type":"reasoning","text":"x".repeat(8192),"time":{"start":600+index,"end":700+index}})
+                        }
+                        2 => {
+                            serde_json::json!({"type":"tool","state":{"status":"completed","output":"x".repeat(8192),"time":{"start":800+index,"end":900+index}}})
+                        }
+                        _ => {
+                            serde_json::json!({"type":"tool","state":{"status":"running","output":"x".repeat(8192),"time":{"start":1000+index,"end":9999999}}})
+                        }
+                    };
+                    source
+                        .execute(
+                            "INSERT INTO part(id,session_id,message_id,data) VALUES (?1,?2,?3,?4)",
+                            rusqlite::params![
+                                format!("{message}-{part}"),
+                                id,
+                                message,
+                                data.to_string()
+                            ],
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        source.execute_batch("COMMIT").unwrap();
+        let mut rows = store.list(None).unwrap();
+        super::start_title_query_trace();
+        super::read_session_rows(&path, &mut rows).unwrap();
+        let queries = super::take_title_query_trace();
+        let query = queries
+            .iter()
+            .find(|query| query.starts_with("WITH messages AS MATERIALIZED"))
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (
+                    row.session_id.clone(),
+                    row.last_activity_at_unix_ms.unwrap()
+                ))
+                .collect::<std::collections::BTreeMap<_, _>>(),
+            expected
+        );
+
+        let mut timings = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let result = source
+                .prepare(query)
+                .unwrap()
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .unwrap()
+                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()
+                .unwrap();
+            timings.push(started.elapsed());
+            assert_eq!(result, expected);
+        }
+        timings.sort();
+        let source_bytes: i64 = source.query_row(
+            "SELECT (SELECT SUM(length(data)) FROM message) + (SELECT SUM(length(data)) FROM part)", [], |row| row.get(0),
+        ).unwrap();
+        let version: String = source
+            .query_row("SELECT sqlite_version()", [], |row| row.get(0))
+            .unwrap();
+        println!(
+            "SQLite {version}: input_bytes={source_bytes}, equal_results=64, median_query_us={}",
+            timings[1].as_micros()
+        );
+
+        // Inspect the actual CTE rows, not the query's spelling or an elapsed-time threshold.
+        let prefix = query
+            .rsplit_once("SELECT session_id, MAX(value) FROM candidates")
+            .unwrap()
+            .0;
+        let mut sizes = Vec::new();
+        for table in ["messages", "parts"] {
+            let mut statement = source
+                .prepare(&format!("{prefix} SELECT * FROM {table}"))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut cursor = statement.query([]).unwrap();
+            let (mut count, mut bytes) = (0, 0);
+            while let Some(row) = cursor.next().unwrap() {
+                count += 1;
+                for column in 0..columns {
+                    if let rusqlite::types::ValueRef::Text(value)
+                    | rusqlite::types::ValueRef::Blob(value) = row.get_ref(column).unwrap()
+                    {
+                        bytes += value.len();
+                    }
+                }
+            }
+            println!("{table}: rows={count}, intermediate_text_bytes={bytes}");
+            sizes.push((count, bytes));
+        }
+        drop(source);
+        remove_opencode_fixture(&path);
+        assert!(sizes.iter().all(|(count, bytes)| *count > 0 && *bytes <= count * 256),
+            "materialized rows must not retain irrelevant message metadata or tool output/text: {sizes:?}");
     }
 }

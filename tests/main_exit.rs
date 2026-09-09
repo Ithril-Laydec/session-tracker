@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Child, Command, Output},
+    process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::Duration,
@@ -172,6 +172,7 @@ fn help_and_invalid_commands_are_side_effect_free_and_daemon_is_the_only_foregro
     for arguments in [vec![], vec!["unknown"]] {
         let output = binary()
             .args(arguments)
+            .env_clear()
             .env("SESSION_RECONCILER_RUNTIME_DIR", &runtime)
             .env(
                 "SESSION_RECONCILER_DATA_PATH",
@@ -187,12 +188,66 @@ fn help_and_invalid_commands_are_side_effect_free_and_daemon_is_the_only_foregro
     assert!(!runtime.exists());
     assert!(!data.exists());
 
-    let child = binary()
+    for directory in [
+        "home", "config", "cache", "state", "data", "runtime", "bin", "tmp",
+    ] {
+        fs::create_dir(temporary.child(directory)).unwrap();
+    }
+    let bin = temporary.child("bin");
+    let environment = [
+        ("HOME", temporary.child("home")),
+        ("XDG_CONFIG_HOME", temporary.child("config")),
+        ("XDG_CACHE_HOME", temporary.child("cache")),
+        ("XDG_STATE_HOME", temporary.child("state")),
+        ("XDG_DATA_HOME", temporary.child("data")),
+        ("XDG_RUNTIME_DIR", runtime.clone()),
+        ("SESSION_RECONCILER_RUNTIME_DIR", runtime.clone()),
+        ("SESSION_RECONCILER_DATA_PATH", data.clone()),
+        (
+            "SESSION_RECONCILER_OPENCODE_DATA_PATH",
+            temporary.child("data/opencode.db"),
+        ),
+        (
+            "SESSION_RECONCILER_LEGACY_DATA_PATH",
+            temporary.child("data/legacy.db"),
+        ),
+        ("PATH", bin.clone()),
+        ("TMPDIR", temporary.child("tmp")),
+    ];
+    let mut command = binary();
+    command.env_clear();
+    // get_envs() omits inheritance; check env_clear before adding temporary paths.
+    assert!(format!("{command:?}").starts_with("env -i "));
+    command
         .arg("daemon")
-        .env("SESSION_RECONCILER_RUNTIME_DIR", &runtime)
-        .env("SESSION_RECONCILER_DATA_PATH", &data)
-        .spawn()
-        .unwrap();
+        .envs(environment.iter().map(|(name, path)| (*name, path)))
+        .current_dir(temporary.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    assert!(Path::new(command.get_program()).is_absolute());
+    assert_eq!(command.get_current_dir(), Some(temporary.path()));
+    assert_eq!(command.get_envs().count(), environment.len());
+    let root = temporary.path().canonicalize().unwrap();
+    for (name, path) in &environment {
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == *name && value == Some(path.as_os_str())));
+        assert!(path.is_absolute() && path.starts_with(temporary.path()));
+        let directory = if name.ends_with("_DATA_PATH") {
+            path.parent().unwrap()
+        } else {
+            path.as_path()
+        };
+        assert!(directory.canonicalize().unwrap().starts_with(&root));
+    }
+    assert_eq!(
+        std::env::split_paths(&bin).collect::<Vec<_>>(),
+        vec![bin.clone()]
+    );
+    assert!(fs::read_dir(&bin).unwrap().next().is_none());
+    let child = command.spawn().unwrap();
     assert!(
         wait_for_exit(child).is_none(),
         "daemon must remain foreground"
