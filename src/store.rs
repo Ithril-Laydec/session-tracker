@@ -908,6 +908,14 @@ impl Store {
     }
 
     pub fn list(&self, project: Option<&str>) -> StoreResult<Vec<SessionRow>> {
+        let project = project.map(|path| match path.trim_end_matches('/') {
+            "" if path.starts_with('/') => "/",
+            trimmed => trimmed,
+        });
+        // A literal, slash-delimited prefix preserves case and treats SQL wildcards as path text.
+        let descendant_prefix = project
+            .filter(|path| !path.is_empty())
+            .map(|path| format!("{}/", path.trim_end_matches('/')));
         let mut statement = self.connection.prepare(
             "SELECT intent.session_id, intent.project, COALESCE(intent.cwd, ''), intent.title,
                     intent.branch, intent.cost, intent.status, intent.priority, intent.profile,
@@ -930,11 +938,12 @@ impl Store {
                  AND semantic.session_id = intent.session_id
                   AND semantic.event_seq = binding.event_seq
              WHERE intent.parent_session_id IS NULL
-               AND (?1 IS NULL OR intent.project = ?1)
+               AND (?1 IS NULL OR intent.project = ?1
+                    OR instr(intent.project, ?2) = 1)
              ORDER BY intent.updated_unix_ms DESC, intent.session_id ASC",
         )?;
         let rows = statement
-            .query_map(params![project], session_row_from)?
+            .query_map(params![project, descendant_prefix], session_row_from)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into);
         rows
@@ -2420,10 +2429,128 @@ mod tests {
             )
             .unwrap();
 
-        let rows = store.list(None).unwrap();
+        for project in [None, Some("/root"), Some("/")] {
+            let rows = store.list(project).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].session_id, "root-untitled");
+        }
+    }
 
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].session_id, "root-untitled");
+    fn store_with_projects(projects: &[(&str, &str)]) -> Store {
+        let mut store = Store::in_memory(0).unwrap();
+        for (session_id, project) in projects {
+            store.ensure_session(session_id, 0).unwrap();
+            store
+                .refresh_display_metadata(
+                    session_id,
+                    DisplayMetadata {
+                        project: Some(project),
+                        ..Default::default()
+                    },
+                    0,
+                )
+                .unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn st_list_includes_only_the_selected_directory_and_its_descendants() {
+        let store = store_with_projects(&[
+            ("ses-root", "/projects/irontype"),
+            ("ses-develop", "/projects/irontype/develop"),
+            ("ses-nested", "/projects/irontype/develop/src/nested"),
+            ("ses-feature", "/projects/irontype/feature"),
+            ("ses-develop-other", "/projects/irontype/develop-other"),
+            ("ses-prefix-collision", "/projects/irontype-other"),
+            ("ses-parent", "/projects"),
+        ]);
+
+        for (project, expected) in [
+            (
+                "/projects/irontype",
+                vec![
+                    "ses-develop",
+                    "ses-develop-other",
+                    "ses-feature",
+                    "ses-nested",
+                    "ses-root",
+                ],
+            ),
+            (
+                "/projects/irontype/develop",
+                vec!["ses-develop", "ses-nested"],
+            ),
+        ] {
+            let rows = store.list(Some(project)).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.session_id.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "directory scope: {project}"
+            );
+        }
+    }
+
+    #[test]
+    fn st_list_handles_trailing_slashes_and_root_without_broadening_empty_filters() {
+        let store = store_with_projects(&[
+            ("root", "/"),
+            ("project", "/projects/irontype"),
+            ("worktree", "/projects/irontype/develop"),
+            ("nested", "/projects/irontype/develop/src"),
+            ("unknown", ""),
+            ("relative", "relative/project"),
+        ]);
+
+        for (project, expected) in [
+            (
+                Some("/projects/irontype/develop/"),
+                vec!["nested", "worktree"],
+            ),
+            (
+                Some("/projects/irontype/develop///"),
+                vec!["nested", "worktree"],
+            ),
+            (Some("/"), vec!["nested", "project", "root", "worktree"]),
+            (Some(""), vec!["unknown"]),
+            (
+                None,
+                vec![
+                    "nested", "project", "relative", "root", "unknown", "worktree",
+                ],
+            ),
+        ] {
+            let rows = store.list(project).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.session_id.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "directory scope: {project:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn st_list_matches_directory_names_literally_and_case_sensitively() {
+        let store = store_with_projects(&[
+            ("base", "/projects/Iron_type%"),
+            ("nested", "/projects/Iron_type%/nested"),
+            ("percent", "/projects/Iron_type-extra/nested"),
+            ("underscore", "/projects/IronXtype%/nested"),
+            ("case", "/projects/iron_type%/nested"),
+            ("not-prefix", "/elsewhere/projects/Iron_type%/nested"),
+        ]);
+
+        let rows = store.list(Some("/projects/Iron_type%")).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["base", "nested"]
+        );
     }
 
     #[test]

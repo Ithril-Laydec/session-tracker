@@ -23,7 +23,7 @@ use session_reconciler::{
         IntentStatus, PriorityExpectation, ReplyEnvelope, RpcOperation, RpcRequest, SessionRow,
         DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, MAX_REPLY_BYTES,
     },
-    store::Store,
+    store::{DisplayMetadata, Store},
 };
 
 static NEXT_TEMP_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -782,6 +782,113 @@ fn response_rows(data: &serde_json::Value) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+#[test]
+fn list_and_list_page_filter_recursive_project_subtrees() {
+    let mut store = Store::in_memory(0).unwrap();
+    for (id, project, updated) in [
+        ("parent", "/repos", 110),
+        ("sibling", "/repos/other", 105),
+        ("base", "/repos/app", 100),
+        ("prefix-collision", "/repos/application", 95),
+        ("worktree", "/repos/app/.worktrees/feature", 90),
+        ("subdirectory", "/repos/app/src", 80),
+        (
+            "worktree-subdirectory",
+            "/repos/app/.worktrees/feature/src",
+            70,
+        ),
+    ] {
+        store.ensure_session(id, updated).unwrap();
+        store
+            .refresh_display_metadata(
+                id,
+                DisplayMetadata {
+                    project: Some(project),
+                    ..Default::default()
+                },
+                updated,
+            )
+            .unwrap();
+    }
+    let mut actor = Actor::new_with_title_resolver(
+        store,
+        "project-subtree",
+        MutableTitleResolver {
+            titles: Arc::new(Mutex::new(BTreeMap::new())),
+            calls: Arc::new(AtomicUsize::new(0)),
+            unavailable: Arc::new(AtomicBool::new(false)),
+        },
+    );
+
+    for (project, expected) in [
+        (
+            Some("/repos/app/"),
+            vec!["base", "worktree", "subdirectory", "worktree-subdirectory"],
+        ),
+        (
+            Some("/repos/app/.worktrees/feature/"),
+            vec!["worktree", "worktree-subdirectory"],
+        ),
+        (
+            None,
+            vec![
+                "parent",
+                "sibling",
+                "base",
+                "prefix-collision",
+                "worktree",
+                "subdirectory",
+                "worktree-subdirectory",
+            ],
+        ),
+    ] {
+        let list = rpc_reply(
+            &mut actor,
+            "list",
+            RpcOperation::List {
+                project: project.map(str::to_owned),
+            },
+        );
+        assert!(list.ok, "{list:?}");
+        assert_eq!(
+            response_rows(&list.data)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+
+        let mut page = rpc_reply(
+            &mut actor,
+            "page-first",
+            RpcOperation::ListPage {
+                project: project.map(str::to_owned),
+                cursor: None,
+                limit: Some(2),
+            },
+        );
+        let mut paged = Vec::new();
+        loop {
+            assert!(page.ok, "{page:?}");
+            assert_eq!(page.data["total"], expected.len());
+            paged.extend(response_rows(&page.data).into_iter().map(|(id, _)| id));
+            let Some(cursor) = page.data["next_cursor"].as_str() else {
+                break;
+            };
+            page = rpc_reply(
+                &mut actor,
+                "page-next",
+                RpcOperation::ListPage {
+                    project: project.map(str::to_owned),
+                    cursor: Some(cursor.to_owned()),
+                    limit: Some(2),
+                },
+            );
+        }
+        assert_eq!(paged, expected);
+    }
 }
 
 fn normalize_title_projection(value: &mut serde_json::Value) {

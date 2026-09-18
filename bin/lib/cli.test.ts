@@ -9,18 +9,18 @@ const HELP_GOLDEN = `
 \x1b[1msessions-track\x1b[0m - Track OpenCode session states
 
 \x1b[1mUsage:\x1b[0m
-  st                                Interactive mode (current directory, default)
+  st                                Interactive mode (current directory tree, default)
   st --all                          Interactive mode (all projects)
-  st --current                      Interactive mode (current directory, same as default)
-  st --project <path>               Interactive mode (specific project)
+  st --current                      Interactive mode (current directory tree, same as default)
+  st --project <path>               Interactive mode (selected directory tree)
   st close <id>                     Close a session
   st open <id>                      Open a session
   st reopen <id>                    Reopen a session
   st stash <id>                     Stash a session
-  st --list                         Non-interactive list (current directory, default)
+  st --list                         Non-interactive list (current directory tree, default)
   st --list --all                   Non-interactive list (all projects)
-  st --list --current               Non-interactive list (current directory)
-  st --list --project <path>        Non-interactive list (specific project)
+  st --list --current               Non-interactive list (current directory tree)
+  st --list --project <path>        Non-interactive list (selected directory tree)
 
 \x1b[1mInteractive keys:\x1b[0m
   ↑/k  ↓/j    Navigate
@@ -28,7 +28,7 @@ const HELP_GOLDEN = `
   Enter        Open session in its project directory
   o            Open session in current directory
   e            Toggle detail mode (show/hide all session details)
-  a            Toggle all / current project
+  a            Toggle all / current directory tree
   /            Search (ESC to exit)
   r            Refresh
   g/G          Jump to first/last
@@ -36,8 +36,8 @@ const HELP_GOLDEN = `
 
 \x1b[1mOptions:\x1b[0m
   --all, -a           Show sessions from all projects (overrides default cwd filter)
-  --current, -c       Filter by current directory (same as default, kept for compatibility)
-  --project, -p <path> Filter by specific project path
+  --current, -c       Current directory and descendants (same as default)
+  --project, -p <path> Selected directory and descendants
   --list, -l          Non-interactive list mode
   --help, -h          Show this help
 `

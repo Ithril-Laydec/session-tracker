@@ -275,9 +275,9 @@ systemctl --user start session-reconciler.service
 ## Usage
 
 ```bash
-st                         # current directory
+st                         # current directory and descendants
 st --all                   # all projects
-st --list --project ~/work # non-interactive RPC listing
+st --list --project ~/work # ~/work and descendants, non-interactive
 st close ses_abc           # RPC mutation after prefix resolution
 /archive-session           # inside OpenCode: close current session and exit
 /stash-session             # inside OpenCode: stash current session and exit
@@ -285,6 +285,14 @@ st close ses_abc           # RPC mutation after prefix resolution
 
 `st --help` is available without a daemon. All other data operations require a
 healthy daemon; the CLI never reads tracker SQLite as a fallback.
+
+Directory filters include the selected directory and all its descendants so a
+parent folder can show sessions from its nested worktrees. From
+`~/projects/irontype`, `st` includes `develop/`, `feature/`, and deeper directories;
+from `~/projects/irontype/develop/`, it excludes parents and sibling worktrees.
+This also applies to `--current` and `--project`; `--all` remains unfiltered.
+Matching uses literal, case-sensitive directory boundaries (not Git membership),
+so `irontype-other` is excluded and trailing slashes do not change the scope.
 
 The age in normal `st`, `st --list`, and priority views is based on saved
 user/assistant messages or assistant text, reasoning, or tool-action

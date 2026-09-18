@@ -18,6 +18,12 @@ confirms the new durable intent. The CLI renders daemon RPC rows and submits RPC
 commands. Neither path reads or writes tracker SQLite state, creates a trigger
 file, derives a legacy wait state, or owns terminal-open state.
 
+For `list` and `list_page`, a non-null `project` selects that directory and its
+descendants; null disables the directory filter. The store applies this scope
+before source projection and pagination so nested worktrees are not lost across
+pages. This does not change the exact filters of `list_priority` or
+`continue_for_cwd`.
+
 Precise deferred collection source SQL runs on a worker; SWR foreground reads
 only current titles and indexed message creation, without waiting for that worker.
 The actor retains tracker-state and snapshot authority.
