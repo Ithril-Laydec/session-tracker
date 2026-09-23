@@ -1,0 +1,155 @@
+import { resolve, relative, isAbsolute } from "node:path"
+import { createDesktopPorts } from "../bin/polybar"
+import { listRootSessions, type RootCatalogRow } from "./catalog"
+import { parseSnapshot, windowSlots, type Activity, type DesktopPorts, type DesktopSnapshot, type ProcessIdentity } from "./desktop"
+import type { Lifecycle } from "./model"
+
+export interface ListingRow extends RootCatalogRow {
+  activity: Activity | null
+  /** Snapshot timestamp invalidates lazy message dates even when session.time_updated is unchanged. */
+  activityObservedAt?: number | null
+  /** A slot is unambiguous only when every located instance shares it. */
+  slot: number | null
+  slots: number[]
+  live: boolean
+  degraded: boolean
+}
+
+/** Native metadata is authoritative; runtime observations only add activity and location. */
+export async function loadListing(options: {
+  databasePath: string
+  runtimeDirectory?: string
+  ports?: DesktopPorts
+}): Promise<ListingRow[]> {
+  const rows: ListingRow[] = listRootSessions(options.databasePath).map((row) => ({
+    ...row, activity: null, activityObservedAt: null, slot: null, slots: [], live: false,
+  }))
+  const ports = options.ports ?? (options.runtimeDirectory ? createDesktopPorts(options.runtimeDirectory) : undefined)
+  const watch = (identities: readonly ProcessIdentity[]) => {
+    try { ports?.watchProcesses?.(identities) }
+    catch {
+      for (const row of rows) { row.activity = null; row.degraded = true }
+    }
+  }
+  if (!ports || !rows.length) { watch([]); return sortListing(rows) }
+  const sessions = new Map(rows.map((row) => [row.sessionID, row]))
+  let snapshots: DesktopSnapshot[]
+  let bootID: string
+  try {
+    snapshots = (await ports.readSnapshots()).flatMap((file) => {
+      const snapshot = parseSnapshot(file.content)
+      return snapshot && sessions.has(snapshot.observation.sessionID) ? [snapshot] : []
+    })
+    if (!snapshots.length) { watch([]); return sortListing(rows) }
+    bootID = await ports.readBootID()
+  } catch {
+    for (const row of rows) row.degraded = true
+    watch([])
+    return sortListing(rows)
+  }
+  const processes = new Map<number, ReturnType<DesktopPorts["readProcess"]>>()
+  async function alive(identity: ProcessIdentity) {
+    if (identity.bootID !== bootID) return false
+    let result = processes.get(identity.pid)
+    if (!result) {
+      result = ports!.readProcess(identity.pid).catch(() => undefined)
+      processes.set(identity.pid, result)
+    }
+    const current = await result
+    return current?.startTicks === identity.startTicks && current.state !== "Z" && current.state !== "X"
+  }
+  const live = (await Promise.all(snapshots.map(async (snapshot) =>
+    await alive(snapshot.process) ? snapshot : undefined,
+  ))).filter((snapshot) => snapshot !== undefined)
+  const selected = new Map<string, DesktopSnapshot[]>()
+  for (const snapshot of live) {
+    const id = snapshot.observation.sessionID
+    const observations = selected.get(id) ?? []
+    observations.push(snapshot)
+    selected.set(id, observations)
+  }
+  for (const [id, observations] of selected) {
+    const row = sessions.get(id)!
+    row.live = true
+    const newest = Math.max(...observations.map((snapshot) => snapshot.observation.observedAt))
+    row.activityObservedAt = newest
+    const current = observations.filter((snapshot) => snapshot.observation.observedAt === newest)
+    const activities = new Set(current.map((snapshot) => snapshot.observation.activity))
+    row.activity = activities.size === 1 ? current[0]!.observation.activity : null
+    row.degraded ||= row.activity === null || current.some((snapshot) => snapshot.observation.error !== undefined)
+  }
+  const located = (await Promise.all(live.map(async (snapshot) =>
+    snapshot.kitty && await alive(snapshot.kitty) ? snapshot : undefined,
+  ))).filter((snapshot) => snapshot !== undefined)
+  const identities = new Map<number, ProcessIdentity>()
+  for (const snapshot of live) identities.set(snapshot.process.pid, snapshot.process)
+  for (const snapshot of located) identities.set(snapshot.kitty!.pid, snapshot.kitty!)
+  watch([...identities.values()])
+  if (!located.length) return sortListing(rows)
+  let locations: Map<number, number>
+  try { locations = windowSlots(await ports.readTree()) }
+  catch {
+    for (const snapshot of located) sessions.get(snapshot.observation.sessionID)!.degraded = true
+    return sortListing(rows)
+  }
+  const windows = new Map<number, Promise<readonly number[]>>()
+  await Promise.all(located.map(async (snapshot) => {
+    const row = sessions.get(snapshot.observation.sessionID)!
+    const pid = snapshot.kitty!.pid
+    let result = windows.get(pid)
+    if (!result) {
+      result = ports.findKittyWindows(pid)
+      windows.set(pid, result)
+    }
+    try {
+      const slots = new Set((await result).flatMap((id) => locations.has(id) ? [locations.get(id)!] : []))
+      // PID cannot choose an OS window when one Kitty owns windows on different slots.
+      if (slots.size === 1) row.slots.push([...slots][0]!)
+    } catch { row.degraded = true }
+  }))
+  for (const row of rows) {
+    row.slots = [...new Set(row.slots)].sort((left, right) => left - right)
+    row.slot = row.slots.length === 1 ? row.slots[0]! : null
+  }
+  return sortListing(rows)
+}
+
+export interface ListingFilters {
+  cwd?: string
+  all?: boolean
+  project?: string
+  search?: string
+  restore?: boolean
+  lifecycle?: Lifecycle
+}
+
+function within(directory: string, scope: string) {
+  const path = relative(resolve(scope), resolve(directory))
+  return path === "" || (path !== ".." && !path.startsWith("../") && !isAbsolute(path))
+}
+
+export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase()
+
+export function filterListing(rows: readonly ListingRow[], filters: ListingFilters = {}): ListingRow[] {
+  const scope = filters.project ?? (filters.all ? undefined : filters.cwd)
+  const terms = normalizeSearch(filters.search?.trim() ?? "").split(/\s+/).filter(Boolean)
+  return rows.filter((row) =>
+    (!scope || within(row.directory, scope)) &&
+    (!filters.restore || row.terminal === "open") &&
+    (!filters.lifecycle || row.lifecycle === filters.lifecycle) &&
+    terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}`).includes(term)),
+  )
+}
+
+const lifecycleOrder: Record<Lifecycle, number> = { open: 0, archived: 1, stashed: 2 }
+
+export function sortListing(rows: readonly ListingRow[], groupLifecycle = (row: ListingRow) => row.lifecycle): ListingRow[] {
+  return [...rows].sort((left, right) =>
+    lifecycleOrder[groupLifecycle(left)] - lifecycleOrder[groupLifecycle(right)] ||
+    right.updatedAt - left.updatedAt || left.sessionID.localeCompare(right.sessionID),
+  )
+}
+
+export function sortPriorityListing(rows: readonly ListingRow[]): ListingRow[] {
+  return [...rows].sort((left, right) => right.priority - left.priority || left.sessionID.localeCompare(right.sessionID))
+}

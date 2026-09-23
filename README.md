@@ -1,5 +1,14 @@
 # opencode-session-tracker
 
+The native OpenCode metadata implementation lives in [`v2/`](v2/README.md),
+including its TUI plugin, `st` CLI, migration tool and event-driven Polybar reader.
+It is developed in this same repository. In dotfiles,
+`ai/opencode-plugins/session-tracker-v2` links to this `v2/` directory so existing
+configuration and launchers keep their paths. Install and check it with
+`cd v2 && bun install && bun test && bun run typecheck`.
+
+The remaining documentation on this page describes the original implementation.
+
 The OpenCode publisher and CLI consumer for the Rust `session-reconciler`
 daemon. The daemon is the sole owner of session intent, live state, SQLite
 writes, and Polybar snapshots.

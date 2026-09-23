@@ -1,0 +1,26 @@
+{
+  "name": "opencode-session-tracker-v2",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated OpenCode 1.18.32 session metadata and Polybar prototype",
+  "exports": {
+    ".": "./tui.ts",
+    "./tui": "./tui.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "polybar": "bun bin/polybar.ts",
+    "list": "bun bin/list.ts",
+    "st": "bash bin/st"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "1.18.32",
+    "@opencode-ai/sdk": "1.18.32",
+    "@opentui/keymap": "0.4.5",
+    "@types/bun": "^1.3.14",
+    "solid-js": "1.9.10",
+    "typescript": "^5.9.3"
+  }
+}

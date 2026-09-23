@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Native metadata tracker v2**: An isolated TUI plugin and responsive `st` CLI
+  under `v2/`, with lifecycle migration, priorities, terminal recovery intent,
+  archive/stash commands and event-driven Polybar and window navigation.
 - **Daemon-only contract coverage**: Package and runtime-graph tests reject retired
   tracker writers while verifying packed RPC CLI and publisher entrypoints.
 - **Row highlight**: Subtle full-width background highlight on the selected row for better visual tracking

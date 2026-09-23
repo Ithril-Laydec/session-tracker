@@ -1,11 +1,23 @@
 # Contributing
 
+## Native metadata implementation (v2)
+
+The new implementation is isolated in [`v2/`](v2/README.md), with its own
+dependencies and checks (`cd v2 && bun install && bun test && bun run typecheck`).
+Its durable state belongs to namespaced OpenCode session metadata; live snapshots
+are disposable. The daemon ownership, RPC and import rules below apply to the
+original implementation outside `v2/`. Keep all tests isolated from real session
+databases and desktop processes in both implementations.
+
 ## Development setup
 
 ```bash
 git clone https://github.com/Ithril-Laydec/opencode-session-tracker
 cd opencode-session-tracker
 bun install
+cd v2
+bun install
+cd ..
 ```
 
 The repository has two runtime boundaries:
