@@ -2,7 +2,8 @@ import type { TuiPluginApi, TuiPluginModule } from "@opencode-ai/plugin/tui"
 import { createTracker } from "./lib/tracker"
 import { makeSource } from "./lib/source"
 import { createSnapshotPublisher } from "./lib/snapshot"
-import { watchRoute } from "./lib/reactive-route"
+// OpenTUI only rewrites this module to the host's reactive Solid runtime with an explicit extension.
+import { watchRoute } from "./lib/reactive-route.ts"
 import { createTuiController, installTrackedExit, resolveRootSession, type PublisherPort, type TrackerPort } from "./lib/tui-controller"
 import { readState, type Observation, type SessionSource } from "./lib/model"
 
@@ -56,7 +57,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
       variant: "error",
     })
   }
-  const exit = installTrackedExit(api.keymap, () => controller.close(), report)
+  const exit = installTrackedExit(api.keymap, () => onVisibleRoute(() => controller.close()), report)
   let routeVersion = 0
   let lastRouteID: string | undefined
   let resolving = false
@@ -67,7 +68,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
     return route.name === "session" && typeof route.params?.sessionID === "string" ? route.params.sessionID : undefined
   }
 
-  async function checkRoute(force = false) {
+  async function checkRoute(force = false, propagateError = false): Promise<number | undefined> {
     if (disposed) return
     const id = routeID()
     if (id === lastRouteID && !force) return
@@ -87,11 +88,13 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
       }) : undefined
       if (disposed || version !== routeVersion || routeID() !== id) return
       await controller.select(session)
+      if (!disposed && version === routeVersion && routeID() === id) return version
     } catch (error) {
       if (disposed || version !== routeVersion) return
       // Reconnection can invalidate the session cache without changing the route.
       await controller.pauseSelection(true).catch(report)
       retry()
+      if (propagateError) throw error
       report(error)
     } finally {
       if (version === routeVersion) {
@@ -99,6 +102,17 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
         if (selectionInvalidated) refreshActivity()
       }
     }
+  }
+
+  async function onVisibleRoute(action: () => Promise<void>): Promise<void> {
+    // Commands must resolve the visible conversation even if its reactive route
+    // notification was missed. Never use the previous root after navigation.
+    const id = routeID()
+    const version = await checkRoute(true, true)
+    if (disposed || version === undefined || version !== routeVersion || routeID() !== id) {
+      throw new Error("Conversation changed while loading; run the command again")
+    }
+    return action()
   }
 
   const commands = api.keymap.registerLayer({
@@ -109,7 +123,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
         title: "Mark conversation open",
         category: "Session tracker",
         slashName: "tracker-open",
-        run: async () => { try { await controller.setLifecycle("open") } catch (error) { report(error) } },
+        run: async () => { try { await onVisibleRoute(() => controller.setLifecycle("open")) } catch (error) { report(error) } },
       },
       ...(["archived", "stashed"] as const).map((lifecycle) => ({
         name: `session-tracker.${lifecycle}`,
@@ -117,7 +131,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
         title: lifecycle === "archived" ? "Archive conversation and quit" : "Stash conversation and quit",
         category: "Session tracker",
         slashName: lifecycle === "archived" ? "archive" : "stash",
-        run: (context: Parameters<typeof exit.quit>[0]) => exit.quit(context, () => controller.close(lifecycle)),
+        run: (context: Parameters<typeof exit.quit>[0]) => exit.quit(context, () => onVisibleRoute(() => controller.close(lifecycle))),
       })),
       {
         name: "session-tracker.close",
@@ -139,13 +153,21 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
     }
     void controller.invalidateActivity().catch((error) => { report(error); retry() })
   }
+  function recoverRoute(): boolean {
+    if (disposed) return true
+    if (routeID() === lastRouteID) return false
+    void checkRoute()
+    return true
+  }
   const events = (["session.status", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"] as const)
     .map((type) => api.event.on(type, (event) => {
+      if (recoverRoute()) return
       if (event.properties.sessionID !== controller.current()) return
       refreshActivity()
     }))
   events.push(
     api.event.on("session.updated", (event) => {
+      if (recoverRoute()) return
       const session = event.properties.info
       if (session.id !== controller.current()) return
       try {
@@ -158,6 +180,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
       }
     }),
     api.event.on("session.deleted", (event) => {
+      if (recoverRoute()) return
       if (event.properties.info.id !== controller.current()) return
       stopRetry()
       void controller.select(undefined).catch(report)

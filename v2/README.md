@@ -22,6 +22,9 @@ deliberadamente con el comando global de OpenCode (`/exit`, `/quit`, `/q` o su
 atajo) espera a guardar `closed` antes de salir. `/tracker-close` hace lo mismo.
 `/archive` y `/stash` guardan también su organización antes de terminar el proceso.
 Si la escritura falla, se muestra el error y la aplicación permanece abierta.
+Antes de cambiar la organización o salir, el comando vuelve a resolver la
+conversación visible y su raíz. Si cambia la selección durante esa consulta o
+no puede leerse, no modifica ni cierra la conversación anterior.
 
 Un apagón, un crash, la recarga del plugin, una señal o el cierre externo del
 proceso **conservan `open`**. Desde dentro del plugin no se puede distinguir de

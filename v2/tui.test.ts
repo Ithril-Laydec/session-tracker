@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createTestKeymap } from "@opentui/keymap/testing"
 import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/tui"
-import { startSessionTracker } from "./tui"
+import { startSessionTracker, type TuiDependencies } from "./tui"
 import { watchRoute } from "./lib/reactive-route"
 import { createTracker } from "./lib/tracker"
 import type { TrackerPort } from "./lib/tui-controller"
@@ -54,7 +54,7 @@ function harness() {
     },
   }
   let published: (() => void) | undefined
-  async function start() {
+  async function start(overrides: TuiDependencies = {}) {
     await startSessionTracker(api, {
       source, tracker,
       publisher: {
@@ -68,6 +68,7 @@ function harness() {
         retries.set(id, { milliseconds, run: () => { retries.delete(id); callback() } })
         return () => { retries.delete(id) }
       },
+      ...overrides,
     })
   }
   return {
@@ -102,6 +103,139 @@ test("TUI uses root events and reactive navigation with no periodic reads, then 
   expect(h.listeners.size).toBe(0)
   h.setRoute({ name: "session", params: { sessionID: "root" } })
   expect(h.calls.at(-1)).toBe("remove")
+})
+
+test.each([
+  ["archive", "archived"], ["stash", "stashed"], ["tracker-close", undefined], ["exit", undefined],
+] as const)("/%s resolves a conversation created after startup even when its route notification was missed", async (slash, lifecycle) => {
+  const h = harness()
+  h.setRoute({ name: "home" })
+  h.tracker.close = async (id, organization) => {
+    h.calls.push(`close:${id}:${organization}`)
+    return { schemaVersion: 1, sessionID: id, lifecycle: organization ?? "open", terminal: "closed" }
+  }
+  h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { h.calls.push("exit") } }] })
+  await h.start({ watchRoute: () => () => {} })
+  h.setRoute({ name: "session", params: { sessionID: "root" } })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === slash)!.command
+  await command.run({} as never)
+  expect(h.calls).toContain(`close:root:${lifecycle}`)
+  expect(h.calls.at(-1)).toBe("exit")
+  expect(h.calls).not.toContain("toast")
+  await h.dispose()
+})
+
+test("/archive verifies the visible route instead of archiving the previously tracked root", async () => {
+  const h = harness()
+  const closed: string[] = []
+  h.tracker.close = async (id) => {
+    closed.push(id)
+    return { schemaVersion: 1, sessionID: id, lifecycle: "archived", terminal: "closed" }
+  }
+  h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { h.calls.push("exit") } }] })
+  await h.start({ watchRoute: () => () => {} })
+  h.api.state.session.get = (id) => ({ ...h.root, id }) as never
+  h.setRoute({ name: "session", params: { sessionID: "other" } })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === "archive")!.command
+  await command.run({} as never)
+  expect(closed).toEqual(["other"])
+  expect(h.calls.at(-1)).toBe("exit")
+  await h.dispose()
+})
+
+test("/archive on home never archives the previously tracked root when the route notification was missed", async () => {
+  const h = harness()
+  h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { h.calls.push("exit") } }] })
+  await h.start({ watchRoute: () => () => {} })
+  h.setRoute({ name: "home" })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === "archive")!.command
+  await command.run({} as never)
+  expect(h.calls).toContain("toast")
+  expect(h.calls).not.toContain("exit")
+  expect(h.calls.filter((call) => call.startsWith("close:"))).toEqual([])
+  await h.dispose()
+})
+
+test("/tracker-open resolves the visible root after a missed route notification", async () => {
+  const h = harness()
+  h.setRoute({ name: "home" })
+  const changed: string[] = []
+  h.tracker.setLifecycle = async (id, lifecycle) => {
+    changed.push(`${id}:${lifecycle}`)
+    return { schemaVersion: 1, sessionID: id, lifecycle, terminal: "open" }
+  }
+  await h.start({ watchRoute: () => () => {} })
+  h.setRoute({ name: "session", params: { sessionID: "child" } })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === "tracker-open")!.command
+  await command.run({} as never)
+  expect(changed).toEqual(["root:open"])
+  expect(h.calls).not.toContain("toast")
+  await h.dispose()
+})
+
+test("/archive stops when navigation changes during its root lookup", async () => {
+  const h = harness()
+  h.setRoute({ name: "home" })
+  const read = deferred<SourceSession>(), started = deferred<void>()
+  h.api.state.session.get = () => undefined
+  h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { h.calls.push("exit") } }] })
+  await h.start({
+    watchRoute: () => () => {},
+    source: { async get() { started.resolve(); return read.promise }, async updateMetadata() {}, async live() { return { statuses: {}, permissions: [], questions: [] } } },
+  })
+  h.setRoute({ name: "session", params: { sessionID: "root" } })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === "archive")!.command
+  const running = command.run({} as never)
+  await started.promise
+  h.setRoute({ name: "session", params: { sessionID: "other" } })
+  read.resolve(h.root)
+  await running
+  expect(h.calls).toContain("toast")
+  expect(h.calls).not.toContain("exit")
+  expect(h.calls.filter((call) => call.startsWith("close:"))).toEqual([])
+  await h.dispose()
+})
+
+test.each(["session.status", "permission.asked", "session.updated"])(
+  "%s recovers the visible conversation after a missed route notification without polling or tracking the event's child",
+  async (type) => {
+    const h = harness()
+    h.setRoute({ name: "home" })
+    await h.start({ watchRoute: () => () => {} })
+    h.setRoute({ name: "session", params: { sessionID: "root" } })
+    h.emit(type, type === "session.updated" ? { info: { ...h.root, id: "child", parentID: "root" } } : { sessionID: "child" })
+    for (let turn = 0; turn < 30; turn++) await Promise.resolve()
+    expect(h.observations.map((value) => value.sessionID)).toEqual(["root"])
+    expect(h.calls).toContain("open:root")
+    expect(h.calls).not.toContain("open:child")
+    expect(h.retries.size).toBe(0)
+    await h.dispose()
+  },
+)
+
+test("/archive reports a failed visible-root lookup once and does not close the previously selected conversation", async () => {
+  const h = harness()
+  const errors: string[] = []
+  h.api.ui.toast = (input) => { errors.push(input.message) }
+  h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { h.calls.push("exit") } }] })
+  await h.start({
+    watchRoute: () => () => {},
+    source: { async get() { throw new Error("Session lookup unavailable") }, async updateMetadata() {}, async live() { return { statuses: {}, permissions: [], questions: [] } } },
+  })
+  h.api.state.session.get = () => undefined
+  h.setRoute({ name: "session", params: { sessionID: "other" } })
+  const command = h.api.keymap.getCommandEntries({ visibility: "reachable" })
+    .find((entry) => entry.command.slashName === "archive")!.command
+  await command.run({} as never)
+  expect(errors).toEqual(["Session lookup unavailable"])
+  expect(h.calls).not.toContain("exit")
+  expect(h.calls.filter((call) => call.startsWith("close:"))).toEqual([])
+  await h.dispose()
 })
 
 test.each([
