@@ -1,4 +1,5 @@
-import { resolve, relative, isAbsolute } from "node:path"
+import { realpathSync } from "node:fs"
+import { basename, dirname, join, resolve, relative, isAbsolute } from "node:path"
 import { createDesktopPorts } from "../bin/polybar"
 import { listRootSessions, type RootCatalogRow } from "./catalog"
 import { parseSnapshot, windowSlots, type Activity, type DesktopPorts, type DesktopSnapshot, type ProcessIdentity } from "./desktop"
@@ -128,13 +129,30 @@ function within(directory: string, scope: string) {
   return path === "" || (path !== ".." && !path.startsWith("../") && !isAbsolute(path))
 }
 
+/** Resolve aliases while retaining history under descendants that no longer exist. */
+function physicalPath(path: string, cache: Map<string, string>): string {
+  const absolute = resolve(path)
+  const known = cache.get(absolute)
+  if (known !== undefined) return known
+  let physical: string
+  try { physical = realpathSync.native(absolute) }
+  catch {
+    const parent = dirname(absolute)
+    physical = parent === absolute ? absolute : join(physicalPath(parent, cache), basename(absolute))
+  }
+  cache.set(absolute, physical)
+  return physical
+}
+
 export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase()
 
 export function filterListing(rows: readonly ListingRow[], filters: ListingFilters = {}): ListingRow[] {
   const scope = filters.project ?? (filters.all ? undefined : filters.cwd)
+  // Cache each distinct directory for this projection, without retaining stale symlink targets.
+  const physical = new Map<string, string>()
   const terms = normalizeSearch(filters.search?.trim() ?? "").split(/\s+/).filter(Boolean)
   return rows.filter((row) =>
-    (!scope || within(row.directory, scope)) &&
+    (!scope || within(row.directory, scope) || within(physicalPath(row.directory, physical), physicalPath(scope, physical))) &&
     (!filters.restore || row.terminal === "open") &&
     (!filters.lifecycle || row.lifecycle === filters.lifecycle) &&
     terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}`).includes(term)),

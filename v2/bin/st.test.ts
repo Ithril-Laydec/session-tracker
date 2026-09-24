@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { METADATA_KEY } from "../lib/model"
@@ -66,6 +66,26 @@ test("plain listing is safe for pipes and strips terminal control sequences from
   expect(output.stdout).not.toContain("\x1b")
   expect(output.stdout).not.toContain("\x07")
   expect(output.stdout).not.toContain("Child")
+})
+
+test("default st includes nested sessions recorded under another path to the same directory", async () => {
+  const { path, directory } = await fixture()
+  const project = join(directory, "project"), alias = join(directory, "alias")
+  await mkdir(join(project, "one", "two"), { recursive: true })
+  await symlink(project, alias)
+  const db = new Database(path)
+  const insert = db.query("INSERT INTO session VALUES (?,NULL,?,?,NULL,NULL,1)")
+  insert.run("ses_deep", join(project, "one", "two"), "Deep")
+  insert.run("ses_alias", join(alias, "one", "two"), "Aliased")
+  insert.run("ses_project_neighbor", project + "-other", "Neighbor")
+  db.close()
+  const original = await readFile(path)
+  for (const args of [[], ["--project", alias]]) {
+    const output = await run(["--db", path, "--json", ...args], project)
+    expect(output.code).toBe(0)
+    expect(JSON.parse(output.stdout).map((row: { sessionID: string }) => row.sessionID)).toEqual(["ses_alias", "ses_deep"])
+  }
+  expect(await readFile(path)).toEqual(original)
 })
 
 test("help needs no DB or TTY and invalid arguments fail before touching the DB", async () => {

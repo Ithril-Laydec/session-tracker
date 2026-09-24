@@ -8,6 +8,7 @@ export interface Snapshot {
   instanceID: string
   process: ProcessIdentity
   kitty: ProcessIdentity | null
+  profile?: "personal" | "gentle-ai"
   observation: Observation
 }
 export interface SnapshotPublisher {
@@ -46,11 +47,13 @@ export function createSnapshotPublisher(options: {
   directory?: string
   instanceID?: string
   identities?: () => Promise<{ process: ProcessIdentity; kitty: ProcessIdentity | null }>
+  profile?: "personal" | "gentle-ai"
 } = {}): SnapshotPublisher {
   const runtime = process.env.XDG_RUNTIME_DIR
   const directory = options.directory ?? (runtime ? join(runtime, "opencode-session-tracker-v2") : undefined)
   if (!directory) throw new Error("XDG_RUNTIME_DIR is required for the Polybar snapshot")
   const instanceID = options.instanceID ?? crypto.randomUUID()
+  const profile = options.profile ?? (process.env.OC_PROFILE === "gentle-ai" ? "gentle-ai" : "personal")
   if (!/^[a-zA-Z0-9_-]+$/.test(instanceID)) throw new Error("Invalid snapshot instance ID")
   const path = join(directory, `${instanceID}.json`)
   const temporary = join(directory, `.${instanceID}.tmp`)
@@ -85,7 +88,7 @@ export function createSnapshotPublisher(options: {
           catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error }
         }
         binding ??= await identities()
-        const snapshot: Snapshot = { schemaVersion: 1, instanceID, ...binding, observation: captured }
+        const snapshot: Snapshot = { schemaVersion: 1, instanceID, ...binding, profile, observation: captured }
         await mkdir(directory, { recursive: true, mode: 0o700 })
         await writeFile(temporary, JSON.stringify(snapshot) + "\n", { mode: 0o600 })
         await rename(temporary, path)

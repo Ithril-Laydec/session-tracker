@@ -11,6 +11,7 @@ export interface DesktopSnapshot {
   instanceID: string
   process: ProcessIdentity
   kitty: ProcessIdentity | null
+  profile?: "personal" | "gentle-ai"
   observation: {
     sessionID: string
     directory: string
@@ -52,6 +53,7 @@ function identity(value: unknown): value is ProcessIdentity {
 
 export function parseSnapshot(value: unknown): DesktopSnapshot | undefined {
   if (!object(value) || value.schemaVersion !== 1 || typeof value.instanceID !== "string" ||
+    !(value.profile === undefined || value.profile === "personal" || value.profile === "gentle-ai") ||
     !identity(value.process) || !(value.kitty === null || identity(value.kitty)) || !object(value.observation)) return
   const observation = value.observation
   if (typeof observation.sessionID !== "string" || observation.sessionID.length === 0 ||

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { filterListing, loadListing, sortListing, type ListingRow } from "./listing"
@@ -183,6 +183,26 @@ test("sort uses lifecycle then recency with stable session ID ties without mutat
   const before = rows.map((row) => row.sessionID)
   expect(sortListing(rows).map((row) => row.sessionID)).toEqual(["ses_open", "ses_closed", "ses_archived", "ses_stashed"])
   expect(rows.map((row) => row.sessionID)).toEqual(before)
+})
+
+test("current and project scopes include deeply nested directories through recorded symlink aliases", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tracker-v2-scope-")); temporary.push(directory)
+  const project = join(directory, "real", "project"), alias = join(directory, "alias")
+  await mkdir(join(project, "one", "two"), { recursive: true })
+  await symlink(project, alias)
+  const template = (await loadListing({ databasePath: await fixture() }))[0]!
+  const rows = [
+    { ...template, sessionID: "direct", directory: project },
+    { ...template, sessionID: "deep", directory: join(project, "one", "two") },
+    { ...template, sessionID: "alias", directory: join(alias, "one", "two") },
+    { ...template, sessionID: "removed", directory: join(alias, "removed", "child") },
+    { ...template, sessionID: "neighbor", directory: project + "-other" },
+  ]
+  const ids = (scope: { cwd?: string; project?: string; all?: boolean }) => filterListing(rows, scope).map((row) => row.sessionID)
+  expect(ids({ cwd: project })).toEqual(["direct", "deep", "alias", "removed"])
+  expect(ids({ cwd: alias })).toEqual(["direct", "deep", "alias", "removed"])
+  expect(ids({ cwd: directory, project: alias })).toEqual(["direct", "deep", "alias", "removed"])
+  expect(ids({ cwd: project, all: true })).toHaveLength(5)
 })
 
 test("process watches use validated identities and clear when no live roots remain", async () => {

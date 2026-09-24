@@ -64,7 +64,11 @@ metadata:
     "sessionID": "ses_...",
     "lifecycle": "open",
     "terminal": "open",
-    "priority": 0
+    "priority": 0,
+    "recovery": {
+      "profile": "personal",
+      "placement": { "slot": 3, "output": "HDMI-A-0", "monitorIndex": 0 }
+    }
   }
 }
 ```
@@ -93,6 +97,27 @@ tienen un plazo de dos segundos y el cliente no repite internamente la petición
 un timeout no puede garantizar que el servidor no termine una escritura ya
 recibida. Los reintentos de lectura vuelven a comprobar la intención guardada
 antes de intentar marcar una conversación como abierta.
+
+### Posición para recuperación manual
+
+La integración `system/session-restore` de dotfiles guarda el perfil y el último
+slot/monitor en el campo opcional `recovery`, mediante `lib/recovery.ts`. No cambia
+la actividad, las fechas ni los estados de la conversación. El perfil admite
+`personal` o `gentle-ai`; datos anteriores sin perfil usan `personal`. Los
+snapshots nuevos publican el perfil elegido por `OC_PROFILE`, conservando la
+compatibilidad de lectura con los snapshots anteriores.
+
+`ws-restore` recupera todas las raíces con `terminal=open`, incluidas `archived`
+y `stashed`, y omite las que siguen ejecutándose. La captura de posiciones escucha
+eventos; la restauración sólo se ejecuta manualmente. Su persistencia sigue en la
+DB nativa, sin otra base de datos para las conversaciones. Las ubicaciones de
+Telegram y ZapZap pertenecen a la integración del escritorio.
+
+`saveRecoveryInfoResult` distingue `changed`, `unchanged` y `untracked`: el
+capturador puede recordar los dos primeros resultados sin repetir transacciones
+en cada evento. El tercero permite reintentar cuando el snapshot precede a la
+primera escritura del tracker. Los metadatos ajenos y campos futuros se conservan;
+una actualización de perfil sin posición tampoco borra la ubicación anterior.
 
 ## Polybar
 
@@ -198,6 +223,11 @@ st --restore                # terminal=open, incluso tras un cierre abrupto
 st --list --all             # tabla sin selector
 st --json --all             # salida estructurada
 ```
+
+Sin `--all`, incluye el directorio elegido y todos sus subdirectorios, también
+cuando OpenCode registró una ruta equivalente a través de un enlace simbólico.
+Conserva el historial de subdirectorios eliminados y no incluye carpetas
+hermanas sólo por compartir el prefijo del nombre.
 
 Muestra actividad viva, intención de terminal, organización, última actividad,
 título y ruta de proyecto. Ordena `open`, `archived`, `stash` (guardado como
@@ -334,16 +364,14 @@ La revisión de tipos y los tests no sustituyen una prueba visual cargando el
 plugin en una TUI. OpenCode sólo carga esta configuración al arrancar una nueva
 TUI; las conversaciones existentes no se reinician automáticamente.
 
-El reconciliador antiguo sigue activo para el perfil `gen`, `sessions-track`,
-`op --continue` y la restauración automática legacy. `st` y `Mod+p` ya usan v2.
-El reconciliador no alimenta los
-indicadores de Polybar ni recibe las sesiones v2 nuevas. El comando `list.ts
---restore` permite identificar las conversaciones recuperables del tracker v2;
-la migración de los launchers/restauración queda fuera de este cambio.
+El reconciliador antiguo sigue activo para el perfil `gen`, `sessions-track` y
+`op --continue`. `st`, `Mod+p` y la recuperación manual `ws-restore` usan v2.
+El reconciliador no alimenta los indicadores de Polybar ni recibe las sesiones
+v2 nuevas. La restauración automática legacy se ha retirado de dotfiles.
 
 Para OpenCode 2 habrá que adaptar la entrada TUI y `lib/source.ts`. El SDK
 `@opencode-ai/sdk/v2` usado aquí es el cliente de la API actual de OpenCode 1;
 el nombre de ese export no significa compatibilidad con el motor nuevo.
-Las lecturas nativas viven en `lib/catalog.ts` y `lib/metadata-view.ts`; las
-mutaciones del selector, en `lib/actions.ts`. Esos adaptadores deberán revisarse
-si cambia el esquema nativo.
+Las lecturas nativas viven en `lib/catalog.ts`, `lib/metadata-view.ts` y
+`lib/recovery.ts`; las mutaciones del selector, en `lib/actions.ts`. Esos
+adaptadores deberán revisarse si cambia el esquema nativo.
