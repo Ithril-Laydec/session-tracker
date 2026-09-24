@@ -1,136 +1,109 @@
-import { afterEach, describe, expect, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { METADATA_KEY } from "../lib/model"
+import { parseOptions } from "./st.ts"
 
-const projectRoot = join(import.meta.dir, "..")
-const temporaryDirectories: string[] = []
+const temporary: string[] = []
+afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
 
-afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })))
+async function fixture() {
+  const directory = await mkdtemp(join(tmpdir(), "tracker-v2-st-cli-"))
+  temporary.push(directory)
+  const path = join(directory, "opencode.db")
+  const db = new Database(path)
+  db.exec("CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, metadata TEXT, time_archived INTEGER, time_updated INTEGER)")
+  const insert = db.query("INSERT INTO session VALUES(?,?,?,?,?,NULL,?)")
+  for (const [id, parent, project, lifecycle, terminal, title, updated] of [
+    ["ses_root", null, directory, "open", "open", "Main", 100],
+    ["ses_nested", null, join(directory, "nested"), "stashed", "closed", "Saved", 90],
+    ["ses_neighbor", null, directory + "-other", "open", "open", "Other", 120],
+    ["ses_child", "ses_root", directory, "open", "open", "Child", 130],
+    ["ses_unsafe", null, directory, "archived", "closed", "Title\x1b]2;injected\x07\nline", 10],
+  ] as const) {
+    insert.run(id, parent, project, title,
+      JSON.stringify({ [METADATA_KEY]: { schemaVersion: 1, sessionID: id, lifecycle, terminal } }), updated)
+  }
+  insert.run("ses_legacy", null, directory, "Untracked", "{}", 500)
+  db.close()
+  return { directory, path }
+}
+
+async function run(args: string[], cwd: string) {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "st.ts"), ...args], {
+    cwd, env: { ...process.env, XDG_RUNTIME_DIR: join(cwd, "missing-runtime"), NO_COLOR: "1" },
+    stdin: "ignore", stdout: "pipe", stderr: "pipe",
+  })
+  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  return { code, stdout, stderr }
+}
+
+test("st reads native metadata without TTY, filters directory descendants and leaves DB untouched", async () => {
+  const { path, directory } = await fixture()
+  const original = await readFile(path)
+  const output = await run(["--db", path, "--json"], directory)
+  expect(output.code).toBe(0)
+  expect(output.stderr).toBe("")
+  const rows = JSON.parse(output.stdout)
+  expect(rows.map((row: { sessionID: string }) => row.sessionID)).toEqual(["ses_legacy", "ses_root", "ses_unsafe", "ses_nested"])
+  expect(rows[0]).toMatchObject({ activity: null, terminal: null, lifecycle: "open" })
+  expect(rows[1]).toMatchObject({ activity: null, terminal: "open", lifecycle: "open" })
+  expect(await readFile(path)).toEqual(original)
+  const recovered = await run(["--db", path, "--restore", "--all", "--json"], directory)
+  expect(JSON.parse(recovered.stdout).map((row: { sessionID: string }) => row.sessionID)).toEqual(["ses_neighbor", "ses_root"])
 })
 
-async function temporaryDirectory(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "session-tracker-st-"))
-  temporaryDirectories.push(directory)
-  return directory
-}
+test("plain listing is safe for pipes and strips terminal control sequences from titles", async () => {
+  const { path, directory } = await fixture()
+  const output = await run(["--db", path], directory)
+  expect(output.code).toBe(0)
+  expect(output.stdout).toContain("Main")
+  expect(output.stdout).toContain("Untracked")
+  expect(output.stdout).toContain("stash")
+  expect(output.stdout).toContain("archived")
+  expect(output.stdout).not.toContain("\x1b")
+  expect(output.stdout).not.toContain("\x07")
+  expect(output.stdout).not.toContain("Child")
+})
 
-async function runWrapper(launchLine: string, launchCwd?: string): Promise<{
-  exitCode: number
-  stdout: string
-  stderr: string
-  launcherLog: string
-}> {
-  const directory = await temporaryDirectory()
-  const launcherLog = join(directory, "launcher.log")
-  const sessionsTrack = join(directory, "sessions-track")
-  const launcher = join(directory, "launcher")
-  if (launchCwd) await mkdir(launchCwd, { recursive: true })
-  await writeFile(sessionsTrack, `#!/usr/bin/env bash
-set -euo pipefail
-while (($#)); do
-  if [[ $1 == --launch-file ]]; then
-    printf '%s' "$ST_LAUNCH_LINE" > "$2"
-    exit 0
-  fi
-  shift
-done
-`)
-  await writeFile(launcher, `#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "cwd=$PWD" >> "$ST_LAUNCHER_LOG"
-printf '%s\n' "OC_PROFILE=$OC_PROFILE" "args=$*" >> "$ST_LAUNCHER_LOG"
-`)
-  await chmod(sessionsTrack, 0o755)
-  await chmod(launcher, 0o755)
-
-  const child = Bun.spawn({
-    cmd: ["script", "-qec", "bash bin/st", "/dev/null"],
-    cwd: projectRoot,
-    env: {
-      ...process.env,
-      PATH: `${directory}:${process.env.PATH ?? ""}`,
-      ST_LAUNCH_LINE: launchLine,
-      ST_LAUNCHER_LOG: launcherLog,
-      SESSIONS_TRACK_LAUNCHER: launcher,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ])
-  const logFile = Bun.file(launcherLog)
-  return {
-    exitCode,
-    stdout,
-    stderr,
-    launcherLog: await logFile.exists() ? await logFile.text() : "",
+test("default st includes nested sessions recorded under another path to the same directory", async () => {
+  const { path, directory } = await fixture()
+  const project = join(directory, "project"), alias = join(directory, "alias")
+  await mkdir(join(project, "one", "two"), { recursive: true })
+  await symlink(project, alias)
+  const db = new Database(path)
+  const insert = db.query("INSERT INTO session VALUES (?,NULL,?,?,NULL,NULL,1)")
+  insert.run("ses_deep", join(project, "one", "two"), "Deep")
+  insert.run("ses_alias", join(alias, "one", "two"), "Aliased")
+  insert.run("ses_project_neighbor", project + "-other", "Neighbor")
+  db.close()
+  const original = await readFile(path)
+  for (const args of [[], ["--project", alias]]) {
+    const output = await run(["--db", path, "--json", ...args], project)
+    expect(output.code).toBe(0)
+    expect(JSON.parse(output.stdout).map((row: { sessionID: string }) => row.sessionID)).toEqual(["ses_alias", "ses_deep"])
   }
-}
+  expect(await readFile(path)).toEqual(original)
+})
 
-describe("st launch-file consumer", () => {
-  test("keeps an empty cwd between the session ID and profile", async () => {
-    const result = await runWrapper("ses_demo\t\tgentle-ai\n")
+test("help needs no DB or TTY and invalid arguments fail before touching the DB", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tracker-v2-st-help-")); temporary.push(directory)
+  const help = await run(["--db", join(directory, "absent.db"), "--help"], directory)
+  expect(help.code).toBe(0)
+  expect(help.stdout).toContain("--restore")
+  const invalid = await run(["--db"], directory)
+  expect(invalid.code).toBe(1)
+  expect(invalid.stderr).toContain("Falta una ruta")
+})
 
-    expect(result.exitCode).toBe(0)
-    expect(result.launcherLog).toContain(`cwd=${projectRoot}`)
-    expect(result.launcherLog).toContain("OC_PROFILE=gentle-ai")
-    expect(result.launcherLog).toContain("args=--session ses_demo")
-    expect(result.stdout).not.toContain("\u001b]7;file://")
-  })
-
-  test("preserves ordinary fields and paths containing spaces", async () => {
-    const directory = await temporaryDirectory()
-    const pathWithSpaces = join(directory, "project with spaces")
-    const result = await runWrapper(`ses_space\t${pathWithSpaces}\tpersonal\n`, pathWithSpaces)
-
-    expect(result.exitCode).toBe(0)
-    expect(result.launcherLog).toContain(`cwd=${pathWithSpaces}`)
-    expect(result.launcherLog).toContain("OC_PROFILE=personal")
-    expect(result.launcherLog).toContain("args=--session ses_space")
-  })
-
-  test("keeps the existing personal fallback for an empty trailing profile", async () => {
-    const result = await runWrapper("ses_empty_profile\t/tmp\t\n")
-
-    expect(result.exitCode).toBe(0)
-    expect(result.launcherLog).toContain("OC_PROFILE=personal")
-    expect(result.launcherLog).toContain("args=--session ses_empty_profile")
-  })
-
-  test("rejects a launch line with no tab delimiters", async () => {
-    const result = await runWrapper("ses_malformed\n")
-
-    expect(result.exitCode).not.toBe(0)
-    expect(result.launcherLog).toBe("")
-    expect(result.stdout).not.toContain("\u001b]7;file://")
-  })
-
-  test("rejects a launch line with only one tab delimiter", async () => {
-    const result = await runWrapper("ses_malformed\t/tmp\n")
-
-    expect(result.exitCode).not.toBe(0)
-    expect(result.launcherLog).toBe("")
-    expect(result.stdout).not.toContain("\u001b]7;file://")
-  })
-
-  test("rejects a launch line with extra tab delimiters", async () => {
-    const result = await runWrapper("ses_malformed\t/tmp\tpersonal\textra\n", "/tmp")
-
-    expect(result.exitCode).not.toBe(0)
-    expect(result.launcherLog).toBe("")
-    expect(result.stdout).not.toContain("\u001b]7;file://")
-  })
-
-  test("rejects a launch line with an empty session ID", async () => {
-    const result = await runWrapper("\t/tmp\tpersonal\n", "/tmp")
-
-    expect(result.exitCode).not.toBe(0)
-    expect(result.launcherLog).toBe("")
-    expect(result.stdout).not.toContain("\u001b]7;file://")
-  })
+test("CLI options resolve relative paths and distinguish terminal recovery from lifecycle", () => {
+  expect(parseOptions(["--all", "--project", "nested", "--restore", "--list"], "/project", {}))
+    .toMatchObject({ all: false, project: "/project/nested", restore: true, list: true })
+  expect(parseOptions(["--project", "/elsewhere", "--current"], "/project", {}))
+    .toMatchObject({ all: false, project: undefined })
+  expect(parseOptions(["--project", "/elsewhere", "--all"], "/project", {}))
+    .toMatchObject({ all: true, project: undefined })
+  expect(() => parseOptions(["stash", "ses_root"], "/project", {})).toThrow("Argumento desconocido")
 })

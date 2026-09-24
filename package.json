@@ -1,62 +1,40 @@
 {
   "name": "opencode-session-tracker",
-  "version": "0.1.0",
-  "description": "OpenCode publisher and RPC CLI for the session-reconciler daemon",
-  "main": "plugin.ts",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode TUI session tracking in the native database, with st and event-driven desktop integration",
+  "exports": {
+    ".": "./tui.ts",
+    "./tui": "./tui.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "polybar": "bun bin/polybar.ts",
+    "list": "bun bin/list.ts",
+    "st": "bash bin/st",
+    "test:watch": "bun test --watch",
+    "pack:check": "npm pack --dry-run --json --ignore-scripts"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "1.18.32",
+    "@opencode-ai/sdk": "1.18.32",
+    "@opentui/keymap": "0.4.5",
+    "@types/bun": "^1.3.14",
+    "solid-js": "1.9.10",
+    "typescript": "^5.9.3"
+  },
   "author": "Ithril-Laydec",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Ithril-Laydec/opencode-session-tracker.git"
   },
-  "homepage": "https://github.com/Ithril-Laydec/opencode-session-tracker#readme",
-  "bugs": {
-    "url": "https://github.com/Ithril-Laydec/opencode-session-tracker/issues"
-  },
   "engines": {
-    "bun": ">=1.0"
+    "bun": ">=1.3.14"
   },
-  "files": [
-    "plugin.ts",
-    "publisher.ts",
-    "bin/sessions-track",
-    "bin/st",
-    "bin/kill-opencode",
-    "bin/lib/cli.ts",
-    "bin/lib/core.ts",
-    "bin/lib/details.ts",
-    "bin/lib/rpc.ts",
-    "bin/lib/types.ts",
-    "bin/lib/ui.ts",
-    "README.md",
-    "LICENSE",
-    "CHANGELOG.md",
-    "CONTRIBUTING.md",
-    "ARCHITECTURE.md"
-  ],
   "bin": {
-    "sessions-track": "bin/sessions-track",
     "st": "bin/st"
-  },
-  "scripts": {
-    "test": "bun test",
-    "test:watch": "bun test --watch",
-    "test:coverage": "bun test --coverage",
-    "test:contract": "bun test bin/sessions-track.test.ts bin/lib/legacy-removal.test.ts",
-    "pack:check": "npm pack --dry-run --json --ignore-scripts",
-    "typecheck": "tsc --noEmit"
-  },
-  "keywords": [
-    "opencode",
-    "opencode-plugin",
-    "session-tracker"
-  ],
-  "dependencies": {
-    "@opencode-ai/plugin": "1.1.60",
-    "@opencode-ai/sdk": "1.1.60"
-  },
-  "devDependencies": {
-    "@types/bun": "latest",
-    "typescript": "latest"
   }
 }

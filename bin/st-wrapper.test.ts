@@ -25,7 +25,7 @@ async function fixture() {
 set -euo pipefail
 printf '%s\\0' "$@" > "$ST_TEST_ARGS_LOG"
 [[ "$2" == --launch-file ]]
-[[ "$3" == "$TMPDIR"/st-v2-launch.* ]]
+[[ "$3" == "$TMPDIR"/st-launch.* ]]
 [[ "$(stat -c '%a' "$3")" == 600 ]]
 if [[ "\${ST_TEST_RAW:-}" == yes ]]; then stty raw -echo; fi
 printf '%s' "$ST_TEST_DATA" | base64 --decode > "$3"
@@ -73,7 +73,7 @@ async function isolatedPath(bin: string) {
   }
 }
 
-describe("st v2 shell handoff", () => {
+describe("st shell handoff", () => {
   test("noninteractive list and help preserve arguments and need no controlling TTY", async () => {
     const f = await fixture()
     for (const args of [["--list", "--all"], ["--help"]]) {
@@ -102,7 +102,7 @@ describe("st v2 shell handoff", () => {
     await mkdir(project)
     const output = await f.result(f.spawn(`ses_safe-123\0${project}\0`))
     expect(output.exitCode).toBe(0)
-    expect(output.launch).toEqual([project, "personal", join(import.meta.dir, "../../../../../ai/opencode-personal"), "--session", "ses_safe-123"])
+    expect(output.launch).toEqual([project, "personal", join(import.meta.dir, "../../../../ai/opencode-personal"), "--session", "ses_safe-123"])
     expect(await Bun.file(join(f.root, "SENTINEL")).exists()).toBe(false)
     expect(await Bun.file(join(project, "SENTINEL")).exists()).toBe(false)
     expect(output.stdout).not.toContain("\x1b]7")
@@ -146,7 +146,7 @@ describe("st v2 shell handoff", () => {
     await symlink(f.launcher, join(f.bin, "op"))
     const output = await f.result(f.spawn(`ses_123\0${f.project}\0`, [], { SESSION_TRACKER_LAUNCHER: "" }))
     expect(output.exitCode).toBe(0)
-    expect(output.launch.slice(1)).toEqual(["personal", join(import.meta.dir, "../../../../../ai/opencode-personal"), "--session", "ses_123"])
+    expect(output.launch.slice(1)).toEqual(["personal", join(import.meta.dir, "../../../../ai/opencode-personal"), "--session", "ses_123"])
   })
 
   test("falls back to opencode with the explicit personal configuration", async () => {
@@ -155,7 +155,7 @@ describe("st v2 shell handoff", () => {
     await symlink(f.launcher, join(f.bin, "opencode"))
     const output = await f.result(f.spawn(`ses_123\0${f.project}\0`, [], { SESSION_TRACKER_LAUNCHER: "", PATH: f.bin }))
     expect(output.exitCode).toBe(0)
-    expect(output.launch.slice(1)).toEqual(["personal", join(import.meta.dir, "../../../../../ai/opencode-personal"), "--session", "ses_123"])
+    expect(output.launch.slice(1)).toEqual(["personal", join(import.meta.dir, "../../../../ai/opencode-personal"), "--session", "ses_123"])
   })
 
   test("finds Bun under HOME when it is absent from PATH", async () => {

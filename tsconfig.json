@@ -6,7 +6,9 @@
     "moduleResolution": "bundler",
     "module": "esnext",
     "target": "esnext",
-    "noEmit": true
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["plugin.ts", "plugin.test.ts", "bin/**/*.ts"]
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules"]
 }

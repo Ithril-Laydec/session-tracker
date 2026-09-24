@@ -203,4 +203,4 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
   await checkRoute()
 }
 
-export default { id: "session-tracker-v2", tui: (api) => startSessionTracker(api) } satisfies TuiPluginModule
+export default { id: "session-tracker", tui: (api) => startSessionTracker(api) } satisfies TuiPluginModule

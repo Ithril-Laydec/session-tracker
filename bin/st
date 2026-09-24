@@ -1,56 +1,85 @@
 #!/usr/bin/env bash
-# Shell wrapper for sessions-track that launches opencode after Bun exits.
-# Restores terminal state when opencode exits (banner is printed by opencode itself).
-
+# Keep the OpenCode launcher outside Bun so both TUIs release their terminal state.
 set -euo pipefail
 
-# Help is pure CLI output: preserve it even when no controlling TTY or daemon exists.
-for arg in "$@"; do
-  if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
-    exec sessions-track "$@"
-  fi
-done
-
-LAUNCH_FILE=$(mktemp "${TMPDIR:-/tmp}/st-launch.XXXXXX")
-trap 'rm -f "$LAUNCH_FILE"' EXIT
-
-# Pass launch file as arg; redirect /dev/tty so Bun gets a real TTY
-sessions-track --launch-file "$LAUNCH_FILE" "$@" < /dev/tty
-
-if [ -s "$LAUNCH_FILE" ]; then
-  LAUNCH_LINE=$(<"$LAUNCH_FILE")
-  if [[ "$LAUNCH_LINE" != *$'\t'*$'\t'* || "$LAUNCH_LINE" == *$'\t'*$'\t'*$'\t'* || ${LAUNCH_LINE%%$'\t'*} == "" ]]; then
-    printf 'st: invalid launch data\n' >&2
-    exit 1
-  fi
-  SESSION_ID=${LAUNCH_LINE%%$'\t'*}
-  LAUNCH_FIELDS=${LAUNCH_LINE#*$'\t'}
-  CWD=${LAUNCH_FIELDS%%$'\t'*}
-  PROFILE=${LAUNCH_FIELDS#*$'\t'}
-  rm -f "$LAUNCH_FILE"
-  if [ -n "$CWD" ]; then
-    cd "$CWD"
-    # OSC 7: tell terminal the cwd
-    printf '\033]7;file://%s%s\a' "$(hostname)" "$CWD"
-  fi
-
-  # Ignore signals so we survive opencode's death and restore the terminal
-  trap '' INT TERM
-  set +e
-  LAUNCHER="${SESSIONS_TRACK_LAUNCHER:-}"
-  [ -z "$LAUNCHER" ] && command -v op >/dev/null 2>&1 && LAUNCHER=op
-  [ -z "$LAUNCHER" ] && LAUNCHER=opencode
-  OC_PROFILE="${PROFILE:-personal}" "$LAUNCHER" --session "$SESSION_ID"
-  rc=$?
-  set -e
-  trap - INT TERM
-
-  # Restore terminal from TUI state (alternate screen + raw mode)
-  # opencode already prints its own exit banner (logo + session + continue command)
-  # so we only need to ensure the terminal is sane.
-  printf '\033[?1049l'  # exit alternate screen buffer
-  printf '\033[?25h'    # show cursor
-  stty sane 2>/dev/null # restore cooked mode, echo, etc.
-
-  exit $rc
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="${SCRIPT_PATH%/*}"
+REPO_DIR="$(realpath -- "$SCRIPT_DIR/../../../..")"
+BUN="$(command -v bun || true)"
+if [[ -z "$BUN" ]]; then BUN="$HOME/.bun/bin/bun"; fi
+if [[ ! -x "$BUN" ]]; then
+  printf 'st: Bun is not available\n' >&2
+  exit 1
 fi
+
+LAUNCH_FILE="$(mktemp "${TMPDIR:-/tmp}/st-launch.XXXXXX")"
+TTY_STATE=""
+if [[ -t 0 ]]; then TTY_STATE="$(stty -g 2>/dev/null || true)"; fi
+CHILD_PID=""
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  unlink -- "$LAUNCH_FILE" 2>/dev/null || true
+  if [[ -n "$TTY_STATE" ]]; then
+    printf '\033[?1049l\033[?25h'
+    stty "$TTY_STATE" 2>/dev/null || true
+  fi
+  return "$status"
+}
+
+forward_signal() {
+  if [[ -n "$CHILD_PID" ]]; then kill -s "$1" -- "$CHILD_PID" 2>/dev/null || true; fi
+}
+
+terminate() {
+  trap '' HUP TERM
+  forward_signal "$1"
+  if [[ -n "$CHILD_PID" ]]; then wait "$CHILD_PID" 2>/dev/null || true; fi
+  exit "$2"
+}
+
+trap cleanup EXIT
+# Ctrl+C belongs to the active TUI; forwarding does not force OpenCode to quit.
+trap 'forward_signal INT' INT
+trap 'terminate HUP 129' HUP
+trap 'terminate TERM 143' TERM
+
+run_child() {
+  local status=0
+  "$@" <&0 &
+  CHILD_PID=$!
+  while true; do
+    wait "$CHILD_PID" || status=$?
+    # A handled signal interrupts wait even when the TUI remains open.
+    if ! kill -0 "$CHILD_PID" 2>/dev/null; then break; fi
+    status=0
+  done
+  CHILD_PID=""
+  return "$status"
+}
+
+run_child "$BUN" "$SCRIPT_DIR/st.ts" --launch-file "$LAUNCH_FILE" "$@"
+if [[ ! -s "$LAUNCH_FILE" ]]; then exit 0; fi
+
+mapfile -d '' -t LAUNCH_FIELDS < "$LAUNCH_FILE"
+# mapfile accepts a final unterminated field, so validate the last byte as well.
+LAST_BYTE="$(tail -c 1 -- "$LAUNCH_FILE" | od -An -tu1 | tr -d '[:space:]')"
+if [[ ${#LAUNCH_FIELDS[@]} -ne 2 || "$LAST_BYTE" != 0 ||
+      ! "${LAUNCH_FIELDS[0]}" =~ ^[a-zA-Z0-9_-]+$ ||
+      "${LAUNCH_FIELDS[1]}" != /* || ! -d "${LAUNCH_FIELDS[1]}" ]]; then
+  printf 'st: invalid launch data\n' >&2
+  exit 1
+fi
+
+SESSION_ID="${LAUNCH_FIELDS[0]}"
+SESSION_DIRECTORY="${LAUNCH_FIELDS[1]}"
+cd -- "$SESSION_DIRECTORY"
+unlink -- "$LAUNCH_FILE"
+
+LAUNCHER="${SESSION_TRACKER_LAUNCHER:-}"
+if [[ -z "$LAUNCHER" ]]; then LAUNCHER="$(command -v op || true)"; fi
+if [[ -z "$LAUNCHER" ]]; then LAUNCHER=opencode; fi
+export OC_PROFILE=personal
+export OPENCODE_CONFIG_DIR="$REPO_DIR/ai/opencode-personal"
+run_child "$LAUNCHER" --session "$SESSION_ID"

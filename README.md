@@ -1,359 +1,347 @@
-# opencode-session-tracker
+# Session tracker
 
-The native OpenCode metadata implementation lives in [`v2/`](v2/README.md),
-including its TUI plugin, `st` CLI, migration tool and event-driven Polybar reader.
-It is developed in this same repository. In dotfiles,
-`ai/opencode-plugins/session-tracker-v2` links to this `v2/` directory so existing
-configuration and launchers keep their paths. Install and check it with
-`cd v2 && bun install && bun test && bun run typecheck`.
+Versión **2.0.0**, plugin TUI para **OpenCode 1.18.32**. Esta versión del tracker
+no implica compatibilidad con el nuevo motor OpenCode 2.
+No requiere un daemon de tracking ni una segunda base de datos. Está conectado
+a los perfiles `op` y `gen` y al módulo `i3-d9` de Polybar.
 
-The remaining documentation on this page describes the original implementation.
+El código vive en la raíz del repositorio `opencode-session-tracker`, integrado
+en dotfiles bajo `ai/opencode-plugins/session-tracker`. La implementación anterior,
+el reconciliador y su base de datos independiente ya no forman parte del plugin.
+La clave `ithril.session-tracker-v2` y el directorio runtime
+`opencode-session-tracker-v2` conservan sus nombres para reutilizar los estados
+guardados y las observaciones de las sesiones abiertas; no hay migración de datos
+al promover esta versión.
 
-The OpenCode publisher and CLI consumer for the Rust `session-reconciler`
-daemon. The daemon is the sole owner of session intent, live state, SQLite
-writes, and Polybar snapshots.
+## Contrato de estados
 
-## Runtime model
+| Eje | Valores | Autoridad |
+| --- | --- | --- |
+| Organización | `open`, `archived`, `stashed` | Acción explícita, persistida en `session.metadata` |
+| Terminal | `open`, `closed` | Intención persistida de continuar la conversación |
+| Actividad | `working`, `stopped`, `asking` | Estado vivo de la conversación principal |
 
-```text
-OpenCode plugin -> bounded publisher / command RPC NDJSON -> session-reconciler
-sessions-track / st -> bounded RPC NDJSON -> session-reconciler
-```
+Abrir una conversación principal en la TUI guarda `terminal=open`. Salir
+deliberadamente con el comando global de OpenCode (`/exit`, `/quit`, `/q` o su
+atajo) espera a guardar `closed` antes de salir. `/tracker-close` hace lo mismo.
+`/archive` y `/stash` guardan también su organización antes de terminar el proceso.
+Si la escritura falla, se muestra el error y la aplicación permanece abierta.
+Antes de cambiar la organización o salir, el comando vuelve a resolver la
+conversación visible y su raíz. Si cambia la selección durante esa consulta o
+no puede leerse, no modifica ni cierra la conversación anterior.
 
-- `plugin.ts` publishes best-effort OpenCode observations and exposes
-  `/archive-session` and `/stash-session`. Those commands submit durable intent
-  through daemon RPC before asking OpenCode to exit; the plugin never writes
-  session state directly.
-- `sessions-track` and `st` use daemon RPC for every session query and mutation.
-  A missing daemon fails closed with `sessions-track: reconciler daemon unavailable`.
-- `bin/lib/{core,ui,types,cli,rpc}.ts` preserve the CLI presentation and command
-  surface. `details.ts` may read the OpenCode database **read-only** to show
-  message details; it is not session-tracker state.
-- The package intentionally contains no tracker SQLite wrapper, writer, schema,
-  trigger, `wait_state`, or `terminal_open` ownership path.
+Un apagón, un crash, la recarga del plugin, una señal o el cierre externo del
+proceso **conservan `open`**. Desde dentro del plugin no se puede distinguir de
+forma fiable un `kill` manual del cierre del sistema; para cerrar la intención
+de recuperación hay que usar la salida dentro de la TUI. No hay un cuarto estado
+de recuperación ni un campo duradero de presencia física.
 
-### Title and saved-activity source
+Cambiar de conversación o ir al inicio tampoco cierra la anterior: el catálogo
+conserva las conversaciones pendientes de retomar. El cierre explícito afecta a
+la conversación principal seleccionada. Si se sale desde el inicio, no se cierra
+ninguna conversación. La integración presupone una TUI por conversación.
+Al inspeccionar un subagente, se resuelve su cadena de padres y se sigue
+observando la principal; no se escribe metadata en el hijo.
 
-Every title-bearing operation depends at runtime on the configured, read-only
-OpenCode `opencode.db`. OpenCode is the sole authority for displayed titles;
-the local `intent_session.title` remains only for rollback and is never a
-fallback. If a source row is missing, the projected title is empty and the UI
-renders `(untitled)`.
+Actividad:
 
-If the source is unavailable, busy, corrupt, or incompatible, the whole
-operation fails with `TITLE_SOURCE_UNAVAILABLE`: `OpenCode title source is unavailable`.
-There is no local-title fallback. Paged session queries freeze source titles and
-returned activity values into a page snapshot; only activity may be stale in SWR
-mode. Later cursor continuations return it without rereading the source, including
-when it subsequently becomes unavailable.
+- `busy` o `retry` de la principal → `working`.
+- Pregunta o permiso pendiente **de esa principal** → `asking`, con prioridad.
+- `idle`, o ausencia en una respuesta válida de `session.status` → `stopped`.
+- El trabajo, las preguntas y los permisos de los hijos no se agregan. Si la
+  principal sigue ocupada esperando su tarea, permanece `working` por su propio
+  estado nativo; un hijo en segundo plano no cambia una principal parada.
+- Un error de consulta produce `activity=null` y una marca de degradación en la
+  vista. Es falta de información, no otro estado de la conversación ni `stopped`.
 
-## Requirements
+## Persistencia y lectura
 
-- Bun >= 1.0 for the plugin and CLI.
-- A running `session-reconciler` daemon with its Unix socket in
-  `$SESSION_RECONCILER_RUNTIME_DIR/reconciler.sock`, or by default in
-  `$XDG_RUNTIME_DIR/opencode-session-reconciler/reconciler.sock`.
-- Rust/Cargo to build and test the daemon in this repository.
+La TUI guarda sus cambios mediante `api.client.session.update`. El selector `st`
+usa transacciones sobre la misma DB nativa para organización y prioridad, incluso
+sin un servidor OpenCode abierto. Ambas vías conservan las otras propiedades de
+metadata:
 
-## Install and cutover
-
-This package does **not** install, enable, start, or cut over the daemon.
-Installation and runtime cutover remain an explicit parent-dotfiles operation.
-Do not run legacy and reconciler writers concurrently.
-
-The cache update still requires rebuilding/installing the daemon and a separately
-approved daemon-only restart via the
-[manual parent installation procedure](#operational-rollout-and-rollback).
-No import is needed. The CLI loads frontend source directly, without bundling;
-OpenCode and already-loaded plugins need no restart or reload.
-
-The Rust binary accepts exactly these foreground commands:
-
-```text
-session-reconciler daemon  # foreground daemon only
-session-reconciler import  # one explicit, daemon-free cutover import
-session-reconciler help    # or --help; no database or socket side effect
-```
-
-`import` reads the configured legacy `session-tracker.db` and persisted OpenCode
-database **read-only**, then runs the combined v2 cutover backfill. It uses
-`SESSION_RECONCILER_LEGACY_DATA_PATH` and
-`SESSION_RECONCILER_OPENCODE_DATA_PATH` when set; otherwise both resolve below
-the normal XDG data root. It writes only
-`SESSION_RECONCILER_DATA_PATH` (or the reconciler XDG default), records both
-sources and `cutover-backfill-v2` atomically, retries only transient SQLite
-locks, and is idempotent after that marker. It never starts a socket or daemon.
-
-Run the explicit import only after OpenCode and every legacy writer are stopped.
-Backfilled rows remain historical and non-live until normal validation. The
-legacy file is preserved for rollback.
-
-After the daemon is installed and healthy, link the consumer entry points as
-needed:
-
-```bash
-ln -s "$PWD/plugin.ts" ~/.config/opencode/plugins/session-tracker.ts
-ln -s "$PWD/bin/st" ~/.local/bin/st
-```
-
-## Operational rollout and rollback
-
-Do not run this procedure without explicit approval. It records the current
-schema rather than assuming a repository-HEAD compatibility baseline. All
-preflight reads of active databases use SQLite read-only URIs; the only preflight
-write is a separate rollback backup.
-
-Set the parent-dotfiles and nested-project paths explicitly, then make a
-read-only audit and a timestamped backup of the reconciler database. The audit
-prints only schema/integrity, counts, and a title-column digest: never titles,
-session IDs, or API secrets.
-
-```bash
-DOTFILES_DIR="$HOME/.dotfiles"
-TRACKER_DIR="$DOTFILES_DIR/ai/opencode-plugins/session-tracker"
-INSTALLER="$DOTFILES_DIR/system/session-reconciler/scripts/install.sh"
-DATA_PATH="${SESSION_RECONCILER_DATA_PATH:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/session-reconciler.db}"
-SOURCE_PATH="${SESSION_RECONCILER_OPENCODE_DATA_PATH:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
-ROLLBACK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/session-reconciler"
-mkdir -p "$ROLLBACK_DIR"
-
-audit_title_state() {
-  python3 - "$DATA_PATH" "$SOURCE_PATH" "$1" <<'PY'
-import hashlib
-import json
-import os
-from pathlib import Path
-import sqlite3
-import sys
-
-data_path, source_path, backup_path = sys.argv[1:]
-reconciler = sqlite3.connect(f"file:{Path(data_path)}?mode=ro", uri=True)
-try:
-    reconciler.execute("PRAGMA query_only = ON")
-    integrity = reconciler.execute("PRAGMA integrity_check").fetchone()[0]
-    schema_version = reconciler.execute(
-        "SELECT MAX(version) FROM schema_migration"
-    ).fetchone()[0]
-    reconciler.execute("ATTACH DATABASE ? AS opencode", (f"file:{Path(source_path)}?mode=ro",))
-    digest = hashlib.sha256()
-    for session_id, title in reconciler.execute(
-        "SELECT session_id, title FROM intent_session ORDER BY session_id"
-    ):
-        digest.update(session_id.encode())
-        digest.update(b"\0")
-        digest.update((title or "").encode())
-        digest.update(b"\0")
-    tracked, source_rows, different_titles, missing_source_rows = reconciler.execute(
-        """SELECT COUNT(*),
-                     SUM(opencode.session.id IS NOT NULL),
-                     SUM(opencode.session.id IS NOT NULL
-                         AND COALESCE(intent_session.title, '') <> COALESCE(opencode.session.title, '')),
-                     SUM(opencode.session.id IS NULL)
-              FROM intent_session
-              LEFT JOIN opencode.session ON opencode.session.id = intent_session.session_id"""
-    ).fetchone()
-    if backup_path != "-":
-        backup = Path(backup_path)
-        destination = sqlite3.connect(backup)
-        try:
-            reconciler.backup(destination)
-            destination.commit()
-        finally:
-            destination.close()
-        os.chmod(backup, 0o600)
-    print(json.dumps({
-        "schema_version": schema_version,
-        "integrity": integrity,
-        "tracked_rows": tracked,
-        "source_rows": source_rows or 0,
-        "title_discrepancies": different_titles or 0,
-        "missing_source_rows": missing_source_rows or 0,
-        "local_title_digest": digest.hexdigest(),
-    }, sort_keys=True))
-finally:
-    reconciler.close()
-PY
+```json
+{
+  "ithril.session-tracker-v2": {
+    "schemaVersion": 1,
+    "sessionID": "ses_...",
+    "lifecycle": "open",
+    "terminal": "open",
+    "priority": 0,
+    "recovery": {
+      "profile": "personal",
+      "placement": { "slot": 3, "output": "HDMI-A-0", "monitorIndex": 0 }
+    }
+  }
 }
-
-BACKUP_PATH="$ROLLBACK_DIR/session-reconciler.pre-title-source.$(date +%Y%m%d%H%M%S).db"
-audit_title_state "$BACKUP_PATH" > "$ROLLBACK_DIR/title-audit.before.json"
-python3 -m json.tool "$ROLLBACK_DIR/title-audit.before.json"
 ```
 
-Stop here. An approver must review the backup and audit, then explicitly approve
-the artifact changes. Only after that approval, build and test the nested crate,
-then stage the parent-managed install without starting the daemon:
+`sessionID` evita heredar una terminal abierta al crear un fork: OpenCode copia
+metadata. Se rechazan esquemas desconocidos en vez de sobrescribirlos. `priority`
+es opcional y vale cero por defecto. `terminal` puede estar ausente cuando `st`
+organiza una conversación que todavía no ha abierto el plugin; eso se muestra
+como `—`, sin inventar un cierre. El ciclo de organización no toca ese campo.
+Las consultas y publicaciones no escriben metadata. Los cambios de `st` en
+organización y prioridad tampoco alteran la fecha de actividad; ésta se obtiene
+de mensajes y herramientas de la conversación principal.
 
-```bash
-(
-  cd "$TRACKER_DIR"
-  bun test
-  bun run typecheck
-  bun run test:contract
-  bun run pack:check
-  cargo test --locked --all-targets --no-fail-fast
-  cargo fmt --check
-  cargo clippy --all-targets --locked -- -D warnings
-)
-SESSION_RECONCILER_TRACKER_DIR="$TRACKER_DIR" "$INSTALLER" --prepare-only
+`/archive` guarda `archived` y `terminal=closed`; `/stash` guarda `stashed` y
+`terminal=closed`. Cada comando hace una sola escritura y, después de confirmarla,
+invoca la salida global de OpenCode para terminar el proceso. Si falla, conserva
+la TUI abierta y permite reintentar. `/tracker-open` cambia la organización a
+`open` sin salir; `Tab` en `st` tampoco cierra procesos. Son estados de este
+tracker; no modifican el archivado nativo de OpenCode.
+
+Cada TUI serializa sus mutaciones y relee metadata antes de escribir. La API
+reemplaza el objeto completo y no ofrece compare-and-swap: esto no garantiza
+exclusión frente a otra TUI o plugin que escriba simultáneamente. Las operaciones
+tienen un plazo de dos segundos y el cliente no repite internamente la petición;
+un timeout no puede garantizar que el servidor no termine una escritura ya
+recibida. Los reintentos de lectura vuelven a comprobar la intención guardada
+antes de intentar marcar una conversación como abierta.
+
+### Posición para recuperación manual
+
+La integración `system/session-restore` de dotfiles guarda el perfil y el último
+slot/monitor en el campo opcional `recovery`, mediante `lib/recovery.ts`. No cambia
+la actividad, las fechas ni los estados de la conversación. El perfil admite
+`personal` o `gentle-ai`; datos anteriores sin perfil usan `personal`. Los
+snapshots nuevos publican el perfil elegido por `OC_PROFILE`, conservando la
+compatibilidad de lectura con los snapshots anteriores.
+
+`ws-restore` recupera todas las raíces con `terminal=open`, incluidas `archived`
+y `stashed`, y omite las que siguen ejecutándose. La captura de posiciones escucha
+eventos; la restauración sólo se ejecuta manualmente. Su persistencia sigue en la
+DB nativa, sin otra base de datos para las conversaciones. Las ubicaciones de
+Telegram y ZapZap pertenecen a la integración del escritorio.
+
+`saveRecoveryInfoResult` distingue `changed`, `unchanged` y `untracked`: el
+capturador puede recordar los dos primeros resultados sin repetir transacciones
+en cada evento. El tercero permite reintentar cuando el snapshot precede a la
+primera escritura del tracker. Los metadatos ajenos y campos futuros se conservan;
+una actualización de perfil sin posición tampoco borra la ubicación anterior.
+
+## Polybar
+
+La TUI consulta las APIs nativas y publica una vista JSON mediante reemplazo
+atómico bajo `$XDG_RUNTIME_DIR/opencode-session-tracker-v2/`. Es una caché
+descartable, no otra base de datos. No contiene transcripciones.
+La selección de conversación es reactiva. Al abrirla se hace una lectura inicial;
+después se consulta al recibir eventos de actividad, preguntas, permisos o cambios
+de la principal, y al reconectar OpenCode. No hay sondeos periódicos. Una
+observación idéntica a la publicada no vuelve a escribir el snapshot.
+
+```text
+OpenCode: metadata + estado vivo → plugin TUI → snapshot descartable
+                                                  ↓
+                                     lector i3/X11 → JSON por slot
 ```
 
-`--prepare-only` builds and installs the reviewed binary and units, creates the
-installer rollback backup when applicable, and runs `daemon-reload`; it does not
-start the daemon or import data. Do not run `import` for title/activity projection.
-If it rejects the recorded schema baseline, stop and use the matching reviewed
-deployment artifact; do not force compatibility from repository `HEAD`.
+El lector:
 
-Stop again for a separate explicit approval immediately before this service
-action. Once approved, restart only the reconciler, repeat the read-only audit,
-and prove that the retained local-title column did not change:
+- Repinta el foco azul inmediatamente al cambiar de workspace, reutilizando la
+  última vista de actividad en memoria, sin esperar a consultar el tracker.
+- Recalcula estados y ubicación al cambiar el snapshot o la distribución de
+  ventanas/workspaces, sin retardo artificial. Si llegan eventos durante una
+  consulta, los agrupa en una única consulta posterior.
+- Mantiene una suscripción `i3-msg -m -t subscribe` y la reconecta si se interrumpe.
+- Vigila la creación y sustitución del directorio de snapshots, incluso si todavía
+  no existe al arrancar Polybar.
+- Valida boot ID, PID y tiempo de inicio. Usa `pidfd` de Linux para recibir la salida
+  de los procesos, incluyendo un crash de OpenCode que deje Kitty abierto. Un
+  auxiliar Python por lector espera esos eventos del kernel sin consultar procesos
+  periódicamente; muere con el lector y no requiere un servicio del sistema.
+- Una conversación sin cambios no caduca por tiempo. La ausencia de eventos no
+  implica que el proceso haya terminado.
+- Resuelve ventanas X11 con `xdotool search --pid KITTY_PID` y su ubicación
+  actual en `i3 get_tree`; no confunde el ID interno de kitty ni `node.pid`.
+- Obtiene el slot con `((workspace - 1) % 10) + 1` y agrega **conversaciones
+  principales distintas** con prioridad `asking > working > stopped`.
+- Sólo muestra conversaciones con organización y terminal `open`.
+- Relee esos dos estados de la DB nativa para las sesiones con snapshot. Los
+  cambios de `st` publican únicamente una señal `catalog.changed` en el runtime;
+  despierta las suscripciones existentes sin sondear ni duplicar estados. Esto
+  permite reflejar `Tab` aunque la TUI abierta conserve un snapshot anterior.
+- Si un proceso Kitty posee ventanas en slots distintos, omite la asignación
+  ambigua. La integración no resuelve pestañas/ventanas múltiples del mismo proceso.
 
-```bash
-systemctl --user restart session-reconciler.service
-audit_title_state - > "$ROLLBACK_DIR/title-audit.after.json"
-python3 - "$ROLLBACK_DIR/title-audit.before.json" "$ROLLBACK_DIR/title-audit.after.json" <<'PY'
-import json
-import sys
+Al morir el proceso se retira su indicador vivo; `terminal=open` sigue guardado
+para consultar qué recuperar. La hibernación no altera metadata ni invalida una
+observación por su edad. Los eventos pendientes y las reconexiones reconstruyen
+la vista; el hook de hibernación existente también relanza Polybar al volver.
+Sólo se programan reintentos después de un error real, con espera entre intentos;
+en reposo no hay consultas ni repintados periódicos.
 
-before, after = (json.load(open(path)) for path in sys.argv[1:])
-if before["local_title_digest"] != after["local_title_digest"]:
-    raise SystemExit("local intent_session.title preservation check failed")
-print("local_intent_title_preservation=ok")
-PY
-python3 -m json.tool "$ROLLBACK_DIR/title-audit.after.json"
-```
+## Instalación y pruebas
 
-Run this RPC smoke check after the restart. It selects a source-backed session
-internally, compares the returned title in memory, and prints no title or ID.
-
-```bash
-python3 - "$DATA_PATH" "$SOURCE_PATH" "${SESSION_RECONCILER_RUNTIME_DIR:-${XDG_RUNTIME_DIR}/opencode-session-reconciler}/reconciler.sock" <<'PY'
-import json
-import socket
-import sqlite3
-import sys
-import uuid
-
-data_path, source_path, socket_path = sys.argv[1:]
-db = sqlite3.connect(f"file:{data_path}?mode=ro", uri=True)
-try:
-    db.execute("PRAGMA query_only = ON")
-    db.execute("ATTACH DATABASE ? AS opencode", (f"file:{source_path}?mode=ro",))
-    row = db.execute(
-        """SELECT intent_session.session_id, opencode.session.title
-             FROM intent_session JOIN opencode.session
-               ON opencode.session.id = intent_session.session_id
-             ORDER BY COALESCE(intent_session.title, '') = COALESCE(opencode.session.title, '')
-             LIMIT 1"""
-    ).fetchone()
-finally:
-    db.close()
-if row is None:
-    raise SystemExit("RPC title smoke requires one source-backed session")
-session_id, source_title = row
-request = {"v": 1, "kind": "request", "request_id": str(uuid.uuid4()),
-           "op": "session_detail", "args": {"session_id": session_id}}
-with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-    client.settimeout(2)
-    client.connect(socket_path)
-    client.sendall((json.dumps(request) + "\n").encode())
-    reply = json.loads(client.makefile("rb").readline())
-if not reply.get("ok") or reply.get("data", {}).get("title") != source_title:
-    raise SystemExit("RPC title source smoke failed")
-print("rpc_title_source_match=ok")
-PY
-```
-
-For rollback, obtain explicit approval, stop the daemon, restore the preceding
-reviewed binary/code artifact and matching unit files, reload systemd, and start
-only the reconciler. Do not run `--restore-v4-db`, a schema downgrade, or
-destructive SQL: these query-time projections add no migration; the retained local
-`intent_session.title` is the rollback data for the preceding code path.
-
-```bash
-# Set this to a previously reviewed, prepared artifact; do not use repository HEAD implicitly.
-PREVIOUS_ARTIFACT_DIR=/absolute/path/to/previous-reviewed-session-reconciler-artifact
-systemctl --user stop session-reconciler.service
-install -m 0755 "$PREVIOUS_ARTIFACT_DIR/session-reconciler" "$HOME/.local/bin/session-reconciler"
-install -m 0644 "$PREVIOUS_ARTIFACT_DIR/session-reconciler.service" "$HOME/.config/systemd/user/session-reconciler.service"
-install -m 0644 "$PREVIOUS_ARTIFACT_DIR/oc-restore.service" "$HOME/.config/systemd/user/oc-restore.service"
-systemctl --user daemon-reload
-systemctl --user start session-reconciler.service
-```
-
-## Usage
-
-```bash
-st                         # current directory and descendants
-st --all                   # all projects
-st --list --project ~/work # ~/work and descendants, non-interactive
-st close ses_abc           # RPC mutation after prefix resolution
-/archive-session           # inside OpenCode: close current session and exit
-/stash-session             # inside OpenCode: stash current session and exit
-```
-
-`st --help` is available without a daemon. All other data operations require a
-healthy daemon; the CLI never reads tracker SQLite as a fallback.
-
-Directory filters include the selected directory and all its descendants so a
-parent folder can show sessions from its nested worktrees. From
-`~/projects/irontype`, `st` includes `develop/`, `feature/`, and deeper directories;
-from `~/projects/irontype/develop/`, it excludes parents and sibling worktrees.
-This also applies to `--current` and `--project`; `--all` remains unfiltered.
-Matching uses literal, case-sensitive directory boundaries (not Git membership),
-so `irontype-other` is excluded and trailing slashes do not change the scope.
-
-The age in normal `st`, `st --list`, and priority views is based on saved
-user/assistant messages or assistant text, reasoning, or tool-action
-milestones in that session's OpenCode history, rather than opening, resuming,
-focusing, or changing metadata, status, or priority. Sorting and navigation are
-unchanged.
-
-When `source_activity_swr_v1` is strictly `true`, `st` prefers
-`allow_stale_activity` over precise preparation. Only activity is approximate:
-the daemon returns the maximum of a last-known hint and indexed latest-message
-creation, alongside current tracker status/location/order and source titles.
-Foreground reads do not extract historical JSON or wait for worker capacity; this
-path uses no ticket polls or `Loading saved activity...` display.
-
-Coalesced background batches of up to 64 IDs replace hints, including lowering
-them after deletion/revert. Hints are source-generation-scoped and memory-only;
-after restart the indexed lookup supplies the fallback without another file or
-database. This is not streaming-token tracking or descendant aggregation. A dim
-`-` means no usable activity value, including missing/no-message source sessions
-or an old daemon omitting the field, never pending work or an error. There is no
-generic timestamp fallback; source failures retain `TITLE_SOURCE_UNAVAILABLE`.
-
-The precise API remains available. Without SWR, `st` retains negotiation of
-`source_projection_v1` / `allow_source_pending`, with 250 ms ticket polls under
-one 30-second preparation budget. That fallback can show
-`Loading saved activity...` only on TTY stderr; noninteractive stdout stays clean.
-All exchanges retain the two-second deadline and `reconciler request timed out`
-diagnostic, distinct from daemon unavailability. Legacy collections are unchanged.
-Ctrl+C quietly stops local client I/O, restores the terminal, and performs no
-launch/handoff; it does not roll back or necessarily cancel a server job.
-
-## Development
-
-```bash
+```sh
+cd ~/.dotfiles/ai/opencode-plugins/session-tracker
+bun install --frozen-lockfile
 bun test
 bun run typecheck
-bun run test:contract
-bun run pack:check
-
-cargo test --locked
-cargo fmt --check
-cargo clippy --locked -- -D warnings
 ```
 
-Tests use fake Unix daemons and temporary SQLite fixtures. They do not start a
-real daemon, OpenCode, i3, Kitty, Polybar, restore, or workspace script.
+Los perfiles configurados lo cargan desde `tui.json`. Para añadirlo a otro perfil,
+incluir esta entrada en el array `plugin`, conservando las entradas existentes:
 
-After a separately approved safe rollout, measure first/reload latency and verify
-SWR without loading progress, precise-fallback TTY loading, Ctrl+C restoration
-without handoff, and clean redirected output. Live SWR latency is not established
-by the fake-daemon tests.
+```json
+{
+  "plugin": [
+    "file:///home/ithril/.dotfiles/ai/opencode-plugins/session-tracker/tui.ts"
+  ]
+}
+```
 
-## License
+En una conversación de prueba, comprobar `/tracker-open` y, en aperturas
+separadas, `/archive` y `/stash`, que guardan y salen. `/tracker-close` sólo cierra
+la intención de terminal. Reiniciar la TUI permite contrastar el caso normal
+con una interrupción sin cierre explícito, siempre en una conversación de prueba.
+El plugin usa el cliente que le entrega la TUI; no presupone un servidor HTTP
+en el puerto 4096 ni crea otro cliente perdiendo el transporte interno.
 
-MIT
+Consultar metadata persistida, incluso sin OpenCode ejecutándose:
+
+```sh
+bun bin/list.ts                         # conversaciones registradas
+bun bin/list.ts --restore               # terminal=open, cualquier organización
+bun bin/list.ts --db /ruta/prueba.db     # lectura exclusivamente read-only
+```
+
+La ruta por defecto respeta `XDG_DATA_HOME`, y en su ausencia usa
+`~/.local/share/opencode/opencode.db`. No crea una DB si no existe, no abre
+terminales ni restaura sesiones por sí mismo.
+
+### Listado `st`
+
+El alias de Bash y `~/.local/bin/st` apuntan a `bin/st` de este plugin:
+
+```sh
+st                          # selector: directorio actual y descendientes
+st --all                    # todos los proyectos
+st --project ~/projects/foo
+st --restore                # terminal=open, incluso tras un cierre abrupto
+st --list --all             # tabla sin selector
+st --json --all             # salida estructurada
+```
+
+Sin `--all`, incluye el directorio elegido y todos sus subdirectorios, también
+cuando OpenCode registró una ruta equivalente a través de un enlace simbólico.
+Conserva el historial de subdirectorios eliminados y no incluye carpetas
+hermanas sólo por compartir el prefijo del nombre.
+
+Muestra actividad viva, intención de terminal, organización, última actividad,
+título y ruta de proyecto. Ordena `open`, `archived`, `stash` (guardado como
+`stashed`), y dentro de cada grupo por la fecha
+de actualización de OpenCode. Incluye todas las conversaciones principales de la
+DB nativa, aunque aún no hayan pasado por el tracker. En estas, terminal `—`
+indica que no hay intención guardada; no se inventa un cierre.
+En actividad, `—` significa que no hay una observación viva válida; una terminal
+guardada como `open` no se presenta como `working` por ello. `--restore` sólo
+selecciona intenciones `open` guardadas por el tracker. Los subagentes quedan fuera.
+Actividad y terminal ocupan un carácter cada una: `▶` trabajando, `■` parada,
+`?` pregunta o aprobación pendiente; `●` terminal abierta y `○` cerrada. `—`
+indica estado desconocido. Se conservan los colores de actividad y los nombres
+de organización. En `--list`, las cabeceras de los iconos son `A` y `T`.
+Cada conversación ocupa siempre una línea y las columnas se ajustan al cambiar
+el ancho de la terminal. Actividad, organización y terminal se centran en sus
+columnas; título y directorio conservan el principio y terminan en `...` cuando
+no caben. La selección se mantiene al redimensionar.
+
+La fecha usa el mismo formato local del selector original. La carga inicial sólo
+lee el catálogo; las fechas exactas se calculan para las filas visibles en un
+proceso auxiliar, sin bloquear el teclado ni recorrer todo el historial al abrir.
+`--list` y `--json` calculan las fechas de todas las filas solicitadas, por lo que
+un listado global puede tardar más. No hay caché persistente de fechas.
+
+Teclas:
+
+- Flechas o `j/k`, `g/G`: navegar.
+- `/`: buscar palabras en cualquier orden entre título, ruta e ID, sin distinguir
+  acentos. `Enter` termina la edición conservando coincidencias para navegar y usar
+  atajos; otro `Enter` abre. `Esc` limpia la búsqueda y vuelve al principio.
+- `a`: alternar todos/directorio actual; `r`: refrescar, incluyendo las fechas.
+  Ambos limpian la búsqueda. `q` o `Ctrl+C`: salir.
+- `Tab`: `open → archived → stash → open`, sin cambiar la intención de terminal.
+  Actualiza estado y color en el sitio, conservando la posición y los separadores
+  aunque lleguen notificaciones del cambio. `r` o cambiar de vista vuelve a agrupar
+  por los estados actuales.
+- `p`: prioridades globales de conversaciones `open`, con terminal abierta y
+  proceso vivo. `Alt+j/k` o `Alt+↓/↑` mueve la seleccionada un puesto, resolviendo
+  empates; `p` o `Esc` vuelve al listado. La prioridad queda en metadata nativa.
+- `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación.
+- `o`: trasladar la asociación nativa al directorio actual y abrir allí. El
+  destino debe ser un proyecto ya registrado en OpenCode. Si la conversación
+  tiene un proceso vivo detectado, debe cerrarse antes de trasladarla. Se guarda
+  una copia privada de su fila original junto a la DB, en `session-move-backups/`;
+  los mensajes y herramientas conservan sus IDs y contenido.
+
+El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil
+personal. Los colores de organización son verde para `open`, tenue para
+`archived` y azul para `stash`. La ruta abrevia HOME como `~` y destaca el
+directorio actual. Los separadores y contadores muestran grupos, resultados y
+filas fuera de pantalla. No se muestra columna de slot.
+La vista interactiva conserva la presentación del selector antiguo: `Sessions
+for …` o `All sessions`, atajos arriba con las teclas destacadas, búsqueda junto
+a la cabecera y un contador sencillo al pie. Los indicadores `↑/↓ … more` sólo
+aparecen si hay sesiones fuera de pantalla. Los atajos se distribuyen en varias
+líneas cuando el ancho lo exige.
+
+Mientras está abierto, el selector sigue eventos de snapshots, procesos y
+ubicación; conserva la selección al actualizar. `r` también recoge cambios
+hechos en la DB por herramientas externas al tracker. No sondea por tiempo ni
+consulta SQLite por cada token escrito por OpenCode. Con salida redirigida o
+sin TTY usa automáticamente la tabla, sin intentar abrir una sesión.
+
+`--list` y `--json` son de sólo lectura. También siguen disponibles
+`/tracker-open`, `/stash` y `/archive` dentro de OpenCode; los dos últimos también
+terminan el proceso tras guardar organización y cierre de terminal. No hay
+subcomandos `st open/close/stash`. Para usar el alias nuevo en una shell ya
+abierta, ejecutar `source ~/.bash_aliases`.
+
+### Salto de i3 con `Mod+p`
+
+`system/i3/oc-jump-next.sh` usa `bin/jump.ts`, la DB nativa y los snapshots del tracker.
+Excluye la ventana enfocada y exige proceso OpenCode, Kitty y ventana X11 vivos.
+Conserva la regla antigua confirmada: `asking → stopped → working → desconocido`,
+prioridad descendente dentro de cada grupo; entre paradas empatadas, actualización
+más antigua y finalmente ID. No excluye por organización ni intención de terminal.
+Sin candidato muestra una notificación; un error de lectura se distingue de una
+lista vacía. El salto enfoca el monitor, sincroniza el slot lógico entre monitores
+y enfoca la ventana.
+
+Consultar o seguir la vista para Polybar:
+
+```sh
+bun bin/polybar.ts --once
+bun bin/polybar.ts
+```
+
+Salida de ejemplo: `{"3":{"activity":"working","degraded":false}}`.
+El módulo activo `i3-d9` consume directamente este stream y traduce
+`working/stopped/asking` a sus colores rojo/verde/ámbar. No se escribe un segundo
+snapshot agregado ni se añade un servicio: el lector vive con el módulo de
+Polybar y se reinicia si termina; primero se retiran sus indicadores antiguos.
+Un stream silencioso es normal y no se reinicia por tiempo. Requiere Linux con
+`pidfd_open`, Python 3.9 o posterior, i3, Kitty, `xdotool` y `XDG_RUNTIME_DIR`.
+`--runtime-dir DIRECTORY` selecciona explícitamente el directorio de snapshots.
+
+## Alcance y validación
+
+Las pruebas usan SQLite temporal, el SDK real con fetch simulado, el keymap real
+con renderer de prueba, y árboles i3/procesos simulados. No ejecutan comandos
+contra la sesión gráfica ni abren la DB personal. Cubren pérdidas abruptas,
+cierre confirmado, hijos, forks, fallos de API, lecturas tardías, procesos
+reutilizados, movimientos de slot, publicaciones atómicas y notificaciones de
+salida de procesos temporales creados por los propios tests.
+
+La revisión de tipos y los tests no sustituyen una prueba visual cargando el
+plugin en una TUI. OpenCode sólo carga esta configuración al arrancar una nueva
+TUI; las conversaciones existentes no se reinician automáticamente.
+
+Para OpenCode 2 habrá que adaptar la entrada TUI y `lib/source.ts`. El SDK
+`@opencode-ai/sdk/v2` usado aquí es el cliente de la API actual de OpenCode 1;
+el nombre de ese export no significa compatibilidad con el motor nuevo.
+Las lecturas nativas viven en `lib/catalog.ts`, `lib/metadata-view.ts` y
+`lib/recovery.ts`; las mutaciones del selector, en `lib/actions.ts`. Esos
+adaptadores deberán revisarse si cambia el esquema nativo.

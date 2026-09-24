@@ -7,10 +7,8 @@ coverage/
 
 # Build artifacts
 dist/
-target/
 *.js
 *.d.ts
-!bin/sessions-track
 
 # Editor
 .vscode/

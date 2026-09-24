@@ -241,7 +241,7 @@ export async function main(args = process.argv.slice(2)) {
   }, (error) => {
     // Clear the previous projection on an unavailable desktop; never retain stale busy indicators.
     updates.clear()
-    process.stderr.write(`session-tracker-v2: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.stderr.write(`session-tracker: ${error instanceof Error ? error.message : String(error)}\n`)
     if (!retry) {
       retry = setTimeout(() => { retry = undefined; scheduler.request() }, retryDelay)
       retryDelay = Math.min(retryDelay * 2, 30_000)
@@ -250,7 +250,7 @@ export async function main(args = process.argv.slice(2)) {
   const snapshots = watchSnapshots(runtimeDirectory, () => scheduler.request())
   const processes = createProcessWatcher(() => scheduler.request(), (error) => {
     updates.clear()
-    process.stderr.write(`session-tracker-v2 process watcher: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.stderr.write(`session-tracker process watcher: ${error instanceof Error ? error.message : String(error)}\n`)
   })
   ports.watchProcesses = (identities) => processes.watch(identities)
   const abort = new AbortController()

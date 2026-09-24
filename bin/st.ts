@@ -11,7 +11,7 @@ import { createActivityReader } from "../lib/activity-reader"
 import { notifyCatalogChange } from "../lib/catalog-events"
 import { defaultDatabasePath } from "../lib/paths"
 
-const help = `st — conversaciones de OpenCode (session-tracker-v2)
+const help = `st — conversaciones de OpenCode (session-tracker)
 
 Uso:
   st                         Selector del directorio actual y descendientes
