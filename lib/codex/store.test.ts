@@ -225,13 +225,13 @@ test("recovery includes every terminal-open root regardless of organization and 
   } finally { f.db.close() }
 })
 
-test("recovery merges unknown fields without changing terminal intent or native activity; no-op skips RPC", async () => {
+test("recovery saves slot 100 and merges unknown fields without changing intent or activity; no-op skips RPC", async () => {
   const f = fixture()
   try {
     f.root("a"); f.root("legacy")
     f.attachment("a", journal("a", 1, { recovery: { future: true, placement: { future: 9, slot: 2, output: "HDMI-1", monitorIndex: 0 } } }))
     const original = f.db.query("SELECT * FROM threads").all()
-    const info = { codexHome: f.home, codexDatabasePath: f.path, placement: { slot: 3, output: "HDMI-2", monitorIndex: 1 } }
+    const info = { codexHome: f.home, codexDatabasePath: f.path, placement: { slot: 100, output: "HDMI-2", monitorIndex: 1 } }
     expect(await saveCodexRecoveryInfoResult(f.path, "legacy", info, { openRpc: f.openRpc })).toBe("untracked")
     expect(f.opens).toBe(0)
     expect(await saveCodexRecoveryInfoResult(f.path, "a", info, { openRpc: f.openRpc })).toBe("changed")

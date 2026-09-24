@@ -236,7 +236,7 @@ El lector:
   implica que el proceso haya terminado.
 - Resuelve ventanas X11 con `xdotool search --pid KITTY_PID` y su ubicación
   actual en `i3 get_tree`; no confunde el ID interno de kitty ni `node.pid`.
-- Obtiene el slot con `((workspace - 1) % 10) + 1` y agrega **conversaciones
+- Obtiene el slot con `((workspace - 1) % slotsPerMonitor) + 1` y agrega **conversaciones
   principales distintas de ambos clientes** con prioridad `asking > working > stopped`.
 - Sólo muestra conversaciones con organización y terminal `open`.
 - Relee esos dos estados de la DB nativa para las sesiones con snapshot. Los
@@ -245,6 +245,21 @@ El lector:
   permite reflejar `Tab` aunque la TUI abierta conserve un snapshot anterior.
 - Si un proceso Kitty posee ventanas en slots distintos, omite la asignación
   ambigua. La integración no resuelve pestañas/ventanas múltiples del mismo proceso.
+
+La capacidad máxima es 100 slots por monitor. `lib/workspace-layout.ts` comparte
+el contrato con dotfiles y lo relee cuando calcula posiciones: `WS_SLOT_CAPACITY`
+tiene prioridad sobre `WORKSPACE_LAYOUT_FILE`, seguido del estado activo
+`${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/workspace-layout.json`, el archivo
+`system/wm/workspace-layout.json` de dotfiles y, para instalaciones independientes,
+el valor 100. El JSON utiliza `{ "schemaVersion": 1, "slotsPerMonitor": 100 }`.
+Un override explícito o un archivo presente inválido produce un error.
+
+Durante una migración, la existencia de `WORKSPACE_MIGRATION_MARKER` (por defecto
+`${XDG_RUNTIME_DIR:-/tmp}/dotfiles-workspace-migration-UID.json`, con el UID numérico)
+bloquea la lectura de posiciones. La activación prepara el estado activo antiguo
+antes de instalar el código, pausa los lectores de escritorio, renumera y publica
+el estado nuevo. Los snapshots y las conversaciones continúan vivos: este cambio
+no requiere reabrir las TUIs. Las posiciones persistidas conservan su slot lógico.
 
 Al morir el proceso se retira su indicador vivo; `terminal=open` sigue guardado
 para consultar qué recuperar. La hibernación no altera metadata ni invalida una

@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { isAbsolute } from "node:path"
 import type { Client, SessionRef } from "./client"
 import { METADATA_KEY, readStoredState, record } from "./model"
+import { validSlot } from "./workspace-layout"
 
 export interface RecoveryPlacement {
   slot: number
@@ -22,7 +23,7 @@ export interface RecoverySession extends SessionRef {
 }
 
 function isPlacement(value: unknown): value is RecoveryPlacement {
-  return record(value) && Number.isInteger(value.slot) && Number(value.slot) >= 1 && Number(value.slot) <= 10
+  return record(value) && validSlot(value.slot)
     && typeof value.output === "string" && /^[a-zA-Z0-9._-]+$/.test(value.output)
     && Number.isSafeInteger(value.monitorIndex) && Number(value.monitorIndex) >= 0
 }

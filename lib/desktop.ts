@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path"
 import type { Client } from "./client"
+import { assertWorkspaceReady, slotCapacity, workspaceSlot } from "./workspace-layout"
 
 export type Activity = "working" | "stopped" | "asking"
 
@@ -89,13 +90,14 @@ export function parseProcessStat(stat: string): { startTicks: string; state: str
 /** Window IDs here are X11 IDs, never Kitty's internal window numbers or node.pid. */
 export function windowSlots(tree: unknown): Map<number, number> {
   const result = new Map<number, number>()
+  const capacity = slotCapacity()
   function visit(value: unknown, workspace?: number) {
     if (!object(value)) return
     if (value.type === "workspace") {
       workspace = Number.isInteger(value.num) && Number(value.num) > 0 ? Number(value.num) : undefined
     }
     if (workspace !== undefined && Number.isSafeInteger(value.window) && Number(value.window) > 0) {
-      result.set(Number(value.window), ((workspace - 1) % 10) + 1)
+      result.set(Number(value.window), workspaceSlot(workspace, capacity))
     }
     for (const field of ["nodes", "floating_nodes"]) {
       if (Array.isArray(value[field])) for (const child of value[field]) visit(child, workspace)
@@ -107,6 +109,7 @@ export function windowSlots(tree: unknown): Map<number, number> {
 
 /** Observations remain valid until changed or their process exits; no heartbeat is required. */
 export async function queryDesktop(ports: DesktopPorts): Promise<SlotProjection> {
+  assertWorkspaceReady()
   const files = await ports.readSnapshots()
   const snapshots = files.flatMap((file) => {
     const snapshot = parseSnapshot(file.content)
@@ -157,6 +160,7 @@ export async function queryDesktop(ports: DesktopPorts): Promise<SlotProjection>
       degraded: previous.degraded || activity === null || snapshot.observation.error !== undefined,
     }
   }
+  assertWorkspaceReady()
   return result
 }
 

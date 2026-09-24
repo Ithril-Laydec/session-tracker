@@ -50,7 +50,7 @@ function desktop(snapshots: unknown[]) {
     async readTree() {
       calls.tree++
       return { nodes: [
-        { type: "workspace", num: 12, nodes: [{ window: 1001 }], floating_nodes: [] },
+        { type: "workspace", num: 102, nodes: [{ window: 1001 }], floating_nodes: [] },
         { type: "workspace", num: 4, nodes: [], floating_nodes: [{ nodes: [{ window: 1002 }] }] },
       ] }
     },

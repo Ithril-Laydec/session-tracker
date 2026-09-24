@@ -9,12 +9,12 @@
     "./tui": "./tui.ts"
   },
   "scripts": {
-    "test": "bun test",
+    "test": "WS_SLOT_CAPACITY=100 bun test",
     "typecheck": "tsc --noEmit",
     "polybar": "bun bin/polybar.ts",
     "list": "bun bin/list.ts",
     "st": "bash bin/st",
-    "test:watch": "bun test --watch",
+    "test:watch": "WS_SLOT_CAPACITY=100 bun test --watch",
     "pack:check": "npm pack --dry-run --json --ignore-scripts"
   },
   "devDependencies": {

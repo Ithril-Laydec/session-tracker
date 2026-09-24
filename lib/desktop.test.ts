@@ -14,7 +14,7 @@ function snapshot(overrides: Partial<DesktopSnapshot["observation"]> = {}, pid =
     observation: { sessionID: `session-${pid}`, directory: "/project", title: "Conversation", lifecycle: "open", terminal: "open", activity: "working", observedAt: now, ...overrides },
   }
 }
-function tree(workspace = 12, window = 900) {
+function tree(workspace = 102, window = 900) {
   return { type: "root", nodes: [{ type: "workspace", num: workspace, nodes: [], floating_nodes: [{ type: "con", pid: 0, window }] }] }
 }
 function fixtures(snapshots = [snapshot()]) {
@@ -30,12 +30,19 @@ function fixtures(snapshots = [snapshot()]) {
 }
 
 describe("desktop projection", () => {
+  test("keeps activity in slots 11 and 100 distinct from the first ten slots", async () => {
+    const fixture = fixtures()
+    fixture.setTree(tree(11))
+    expect(await queryDesktop(fixture.ports)).toEqual({ 11: { activity: "working", degraded: false } })
+    fixture.setTree(tree(200))
+    expect(await queryDesktop(fixture.ports)).toEqual({ 100: { activity: "working", degraded: false } })
+  })
   test("follows actual X11 location after movement, including floating windows and equivalent slots", async () => {
     const fixture = fixtures()
     expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: "working", degraded: false } })
-    fixture.setTree(tree(25))
+    fixture.setTree(tree(205))
     expect(await queryDesktop(fixture.ports)).toEqual({ 5: { activity: "working", degraded: false } })
-    fixture.setTree(tree(15))
+    fixture.setTree(tree(105))
     expect(await queryDesktop(fixture.ports)).toEqual({ 5: { activity: "working", degraded: false } })
   })
 
@@ -131,7 +138,7 @@ describe("desktop projection", () => {
     fixture.setTree({ nodes: [tree(1, 900), tree(2, 901)] })
     fixture.setWindows([900, 901])
     expect(await queryDesktop(fixture.ports)).toEqual({})
-    fixture.setTree({ nodes: [tree(1, 900), tree(11, 901)] })
+    fixture.setTree({ nodes: [tree(1, 900), tree(101, 901)] })
     expect(await queryDesktop(fixture.ports)).toEqual({ 1: { activity: "working", degraded: false } })
     fixture.setWindows([999])
     expect(await queryDesktop(fixture.ports)).toEqual({})

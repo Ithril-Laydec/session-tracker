@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import { parseProcessStat, type DesktopPorts } from "./desktop"
 import { applyStoredStates } from "./metadata-view"
+import { assertWorkspaceReady } from "./workspace-layout"
 
 const exec = promisify(execFile)
 
@@ -33,7 +34,9 @@ export function createDesktopPorts(runtimeDirectory: string, databasePath?: stri
       catch { return undefined }
     },
     async readTree() {
+      assertWorkspaceReady()
       const result = await exec("i3-msg", ["-t", "get_tree"], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 })
+      assertWorkspaceReady()
       return JSON.parse(result.stdout)
     },
     async findKittyWindows(pid) {

@@ -50,12 +50,22 @@ test("restores every own root with open terminal, including archived and stashed
   })))
 })
 
+test("restores the hundredth logical slot while preserving existing recovery positions", async () => {
+  const { path } = await fixture()
+  const last = { ...placement, slot: 100 }
+  saveRecoveryInfo(path, "ses_open", { profile: "personal", placement: last })
+  saveRecoveryInfo(path, "ses_archived", { profile: "gentle-ai", placement })
+  const sessions = listRecoverySessions(path)
+  expect(sessions.find((row) => row.sessionID === "ses_open")!.recovery?.placement).toEqual(last)
+  expect(sessions.find((row) => row.sessionID === "ses_archived")!.recovery?.placement).toEqual(placement)
+})
+
 test("recovery parsing tolerates missing profile and ignores malformed placements", () => {
   expect(readRecoveryInfo(undefined)).toBeUndefined()
   expect(readRecoveryInfo([])).toBeUndefined()
   expect(readRecoveryInfo({ placement })).toEqual({ profile: "personal", placement })
   expect(readRecoveryInfo({ profile: "gentle-ai", placement })).toEqual({ profile: "gentle-ai", placement })
-  expect(readRecoveryInfo({ profile: "untrusted-command", placement: { ...placement, slot: 11 } })).toEqual({ profile: "personal" })
+  expect(readRecoveryInfo({ profile: "untrusted-command", placement: { ...placement, slot: 101 } })).toEqual({ profile: "personal" })
   for (const value of [{ ...placement, slot: 0 }, { ...placement, slot: 1.5 }, { ...placement, output: "" },
     { ...placement, output: "HDMI\nexec evil" }, { ...placement, monitorIndex: -1 }]) {
     expect(readRecoveryInfo({ placement: value })).toEqual({ profile: "personal" })
@@ -93,7 +103,7 @@ test("unsupported and missing roots cannot inherit, create or rewrite tracker in
   for (const id of ["ses_child", "ses_fork", "ses_legacy", "ses_broken", "ses_array", "ses_future", "missing"]) {
     expect(saveRecoveryInfo(path, id, { profile: "personal", placement })).toBe(false)
   }
-  expect(() => saveRecoveryInfo(path, "ses_open", { profile: "personal", placement: { ...placement, slot: 11 } })).toThrow()
+  expect(() => saveRecoveryInfo(path, "ses_open", { profile: "personal", placement: { ...placement, slot: 101 } })).toThrow()
   expect(() => saveRecoveryInfo(join(directory, "missing.db"), "ses_open", { profile: "personal" })).toThrow()
   expect(await readdir(directory)).toEqual(["opencode.db"])
   expect(listRecoverySessions(path)).toHaveLength(3)

@@ -5,7 +5,7 @@ posterior y las dependencias fijadas en `bun.lock`.
 
 ```sh
 bun install --frozen-lockfile
-bun test
+bun run test
 bun run typecheck
 ```
 
