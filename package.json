@@ -1,9 +1,9 @@
 {
   "name": "opencode-session-tracker",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "OpenCode TUI session tracking in the native database, with st and event-driven desktop integration",
+  "description": "Shared OpenCode and Codex session tracking in native databases, with st and event-driven desktop integration",
   "exports": {
     ".": "./tui.ts",
     "./tui": "./tui.ts"

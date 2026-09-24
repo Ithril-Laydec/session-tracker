@@ -2,11 +2,50 @@ import { expect, test } from "bun:test"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { createRefreshScheduler, type SlotProjection } from "../lib/desktop"
-import { createDesktopUpdates, subscribe } from "./polybar"
+import { createDesktopUpdates, subscribe, watchSnapshots } from "./polybar"
 
 const working: SlotProjection = { 2: { activity: "working", degraded: false } }
 const stopped: SlotProjection = { 2: { activity: "stopped", degraded: false } }
 const focus = { change: "focus", current: { num: 2 }, old: { num: 1 } }
+
+test("temporary-only watcher events refresh after commit without periodic idle polling", async () => {
+  const listeners = new Map<string, (filename: string | null) => void>()
+  const timers = new Map<number, () => void>()
+  let nextTimer = 0, refreshed = 0, temporaryExists = true
+  const watcher = watchSnapshots("/runtime", () => { refreshed++ }, {
+    async stat(path) {
+      if (path.endsWith(".tmp") && !temporaryExists) throw Object.assign(new Error("renamed"), { code: "ENOENT" })
+      return { dev: 1, ino: path.length, isDirectory: () => !path.endsWith(".tmp") }
+    },
+    watch(path, listener) {
+      listeners.set(path, listener)
+      return { close() { listeners.delete(path) }, on() {} }
+    },
+    later(callback) {
+      const id = ++nextTimer; timers.set(id, callback)
+      return () => { timers.delete(id) }
+    },
+  })
+  const tick = async () => {
+    for (const [id, callback] of [...timers]) { timers.delete(id); callback() }
+    await Promise.resolve(); await Promise.resolve()
+  }
+  try {
+    await watcher.reconnect()
+    const initial = refreshed
+    expect(timers.size).toBe(0)
+    listeners.get("/runtime")!(".codex.tmp")
+    expect(refreshed).toBe(initial + 1)
+    await tick()
+    expect(timers.size).toBe(1)
+    temporaryExists = false // Final rename itself deliberately emits no event.
+    await tick()
+    expect(refreshed).toBe(initial + 2)
+    expect(timers.size).toBe(0)
+    await tick()
+    expect(refreshed).toBe(initial + 2)
+  } finally { watcher.close() }
+})
 
 test("workspace focus repaints immediately during a pending scan without requesting another scan", async () => {
   const published: SlotProjection[] = []

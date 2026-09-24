@@ -10,18 +10,29 @@ import { fileURLToPath } from "node:url"
 import { parseProcessStat, type DesktopSnapshot, type SlotProjection } from "../lib/desktop"
 import { METADATA_KEY } from "../lib/model"
 import { notifyCatalogChange } from "../lib/catalog-events"
+import { CODEX_ATTACHMENT_TYPE } from "../lib/codex/store"
 
-test("reader follows native metadata edits and abrupt process death without polling or new TUI snapshots", async () => {
+test("reader combines clients, follows native edits, isolates unavailable catalogs and detects death without polling", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "session-tracker-v2-reader-"))
   const bin = join(temporary, "bin")
   const runtime = join(temporary, "runtime")
   const databasePath = join(temporary, "opencode.db")
   const database = new Database(databasePath)
+  const codexDatabasePath = join(temporary, "state_5.sqlite")
+  const codex = new Database(codexDatabasePath)
+  codex.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,title TEXT,source TEXT,archived INTEGER,updated_at INTEGER)")
+  codex.exec("CREATE TABLE thread_attachments(id TEXT,thread_id TEXT,attachment_type TEXT,identity_key TEXT,payload TEXT)")
+  codex.query("INSERT INTO threads VALUES ('root-test',?,'Codex fixture','cli',0,1)").run(temporary)
   database.exec("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, metadata TEXT)")
   const state = { schemaVersion: 1, sessionID: "root-test", lifecycle: "open", terminal: "open" }
   database.query("INSERT INTO session VALUES (?,NULL,?,?,?)").run("root-test", temporary, "Fixture", JSON.stringify({ [METADATA_KEY]: state }))
   const updateLifecycle = (lifecycle: string) => database.query("UPDATE session SET metadata=? WHERE id=?")
     .run(JSON.stringify({ [METADATA_KEY]: { ...state, lifecycle } }), "root-test")
+  const updateCodexLifecycle = (lifecycle: string) => codex.query("UPDATE thread_attachments SET payload=?").run(JSON.stringify({
+    journalVersion: 1, sessionID: "root-test", revision: 1, state: { ...state, lifecycle },
+  }))
+  codex.query("INSERT INTO thread_attachments VALUES ('attachment','root-test',?,'1:fixture','{}')").run(CODEX_ATTACHMENT_TYPE)
+  updateCodexLifecycle("open")
   const python = Bun.which("python3")!
   const children: ChildProcessWithoutNullStreams[] = []
   const output: SlotProjection[] = []
@@ -66,7 +77,7 @@ print(900)
       startTicks: parseProcessStat(await readFile(`/proc/${target.pid}/stat`, "utf8"))!.startTicks,
       bootID: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(),
     }
-    const reader = launch(process.execPath, [fileURLToPath(new URL("./polybar.ts", import.meta.url)), "--runtime-dir", runtime, "--db", databasePath], {
+    const reader = launch(process.execPath, [fileURLToPath(new URL("./polybar.ts", import.meta.url)), "--runtime-dir", runtime, "--db", databasePath, "--codex-db", codexDatabasePath], {
       env: { ...process.env, PATH: bin, DISPLAY: "", I3SOCK: "", XAUTHORITY: "" },
     })
     reader.stderr.on("data", (chunk) => { stderr += chunk })
@@ -101,6 +112,29 @@ print(900)
     await notifyCatalogChange(runtime)
     await until(() => output.at(-1)?.["2"]?.activity === "working")
 
+    const codexSnapshot: DesktopSnapshot = {
+      ...snapshot, instanceID: "codex-integration", codexDatabasePath,
+      observation: { ...snapshot.observation, client: "codex", activity: "asking" },
+    }
+    const codexSerialized = JSON.stringify(codexSnapshot)
+    const codexSnapshotPath = join(runtime, "codex.json")
+    await writeFile(join(runtime, ".codex.tmp"), codexSerialized)
+    await rename(join(runtime, ".codex.tmp"), codexSnapshotPath)
+    await until(() => output.at(-1)?.["2"]?.activity === "asking")
+    expect(output.at(-1)).toEqual({ 2: { activity: "asking", degraded: false } })
+    updateCodexLifecycle("stashed")
+    await notifyCatalogChange(runtime)
+    await until(() => output.at(-1)?.["2"]?.activity === "working")
+    expect(await readFile(codexSnapshotPath, "utf8")).toBe(codexSerialized)
+
+    codex.exec("ALTER TABLE threads RENAME TO unavailable_threads")
+    await notifyCatalogChange(runtime)
+    await until(() => output.at(-1)?.["2"]?.degraded === true)
+    expect(output.at(-1)).toEqual({ 2: { activity: "working", degraded: true } })
+    codex.exec("ALTER TABLE unavailable_threads RENAME TO threads")
+    await notifyCatalogChange(runtime)
+    await until(() => output.at(-1)?.["2"]?.degraded === false)
+
     // Only this disposable child dies; no snapshot write or fake i3 event follows.
     const exited = once(target, "close")
     target.kill("SIGKILL")
@@ -121,6 +155,7 @@ print(900)
       try { process.kill(-child.pid!, "SIGKILL") } catch { /* Already exited. */ }
     }))
     database.close()
+    codex.close()
     await rm(temporary, { recursive: true, force: true })
   }
 }, 5_000)

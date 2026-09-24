@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep the OpenCode launcher outside Bun so both TUIs release their terminal state.
+# Keep client launchers outside Bun so the selector releases its terminal state.
 set -euo pipefail
 
 SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
@@ -65,21 +65,28 @@ if [[ ! -s "$LAUNCH_FILE" ]]; then exit 0; fi
 mapfile -d '' -t LAUNCH_FIELDS < "$LAUNCH_FILE"
 # mapfile accepts a final unterminated field, so validate the last byte as well.
 LAST_BYTE="$(tail -c 1 -- "$LAUNCH_FILE" | od -An -tu1 | tr -d '[:space:]')"
-if [[ ${#LAUNCH_FIELDS[@]} -ne 2 || "$LAST_BYTE" != 0 ||
+if [[ ( ${#LAUNCH_FIELDS[@]} -ne 2 && ${#LAUNCH_FIELDS[@]} -ne 3 ) || "$LAST_BYTE" != 0 ||
       ! "${LAUNCH_FIELDS[0]}" =~ ^[a-zA-Z0-9_-]+$ ||
-      "${LAUNCH_FIELDS[1]}" != /* || ! -d "${LAUNCH_FIELDS[1]}" ]]; then
+      "${LAUNCH_FIELDS[1]}" != /* || ! -d "${LAUNCH_FIELDS[1]}" ||
+      ( "${LAUNCH_FIELDS[2]-opencode}" != opencode && "${LAUNCH_FIELDS[2]-opencode}" != codex ) ]]; then
   printf 'st: invalid launch data\n' >&2
   exit 1
 fi
 
 SESSION_ID="${LAUNCH_FIELDS[0]}"
 SESSION_DIRECTORY="${LAUNCH_FIELDS[1]}"
+CLIENT="${LAUNCH_FIELDS[2]-opencode}"
 cd -- "$SESSION_DIRECTORY"
 unlink -- "$LAUNCH_FILE"
 
-LAUNCHER="${SESSION_TRACKER_LAUNCHER:-}"
-if [[ -z "$LAUNCHER" ]]; then LAUNCHER="$(command -v op || true)"; fi
-if [[ -z "$LAUNCHER" ]]; then LAUNCHER=opencode; fi
-export OC_PROFILE=personal
-export OPENCODE_CONFIG_DIR="$REPO_DIR/ai/opencode-personal"
-run_child "$LAUNCHER" --session "$SESSION_ID"
+if [[ "$CLIENT" == codex ]]; then
+  LAUNCHER="${SESSION_TRACKER_CODEX_LAUNCHER:-$SCRIPT_DIR/codex-tracked}"
+  run_child "$LAUNCHER" --no-daemon resume "$SESSION_ID"
+else
+  LAUNCHER="${SESSION_TRACKER_LAUNCHER:-}"
+  if [[ -z "$LAUNCHER" ]]; then LAUNCHER="$(command -v op || true)"; fi
+  if [[ -z "$LAUNCHER" ]]; then LAUNCHER=opencode; fi
+  export OC_PROFILE=personal
+  export OPENCODE_CONFIG_DIR="$REPO_DIR/ai/opencode-personal"
+  run_child "$LAUNCHER" --session "$SESSION_ID"
+fi

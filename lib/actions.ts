@@ -56,6 +56,31 @@ export function setPriority(databasePath: string, sessionID: string, priority: n
 
 export interface PriorityRow { sessionID: string; priority: number }
 
+export interface PriorityUpdate extends PriorityRow { expectedPriority?: number }
+
+/** Idempotent replay of one client's part of a durable cross-client ordering intent. */
+export function setPriorities(databasePath: string, updates: readonly PriorityUpdate[]): void {
+  if (!updates.length) return
+  if (new Set(updates.map((row) => row.sessionID)).size !== updates.length
+    || updates.some((row) => !Number.isSafeInteger(row.priority) || row.priority < 0
+      || (row.expectedPriority !== undefined && (!Number.isSafeInteger(row.expectedPriority) || row.expectedPriority < 0)))) {
+    throw new Error("Lista de prioridades inválida")
+  }
+  transaction(databasePath, (db) => {
+    const entries = updates.map((update) => {
+      const entry = session(db, update.sessionID)
+      const previous = entry.state.priority ?? 0
+      if (update.expectedPriority !== undefined && previous !== update.expectedPriority && previous !== update.priority) {
+        throw new Error("Las prioridades cambiaron fuera de st; no se ha sobrescrito el nuevo orden")
+      }
+      return { entry, update }
+    })
+    for (const { entry, update } of entries) {
+      if ((entry.state.priority ?? 0) !== update.priority) save(db, entry, { ...entry.state, priority: update.priority })
+    }
+  })
+}
+
 /** Move exactly one position, including ties, while preserving the other relative positions. */
 export function adjustPriority(databasePath: string, sessionID: string, direction: "up" | "down", rows: readonly PriorityRow[]): void {
   if (direction !== "up" && direction !== "down") throw new Error("Dirección de prioridad inválida")

@@ -1,3 +1,4 @@
+import { clientOf, sessionKey } from "./client"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -77,22 +78,24 @@ const terminalIcons = { open: "●", closed: "○" } as const
 /** States retain their width first; title and directory share the remaining cells. */
 function columnWidths(available: number, priority: boolean): number[] {
   const states = [1, 1, 8, ...(priority ? [5] : [])]
-  const count = states.length + 3
+  const count = states.length + 4
   if (available < count * 2 - 1) {
     // Extremely narrow panes can show only a prefix of the columns, never wrap a row.
     return Array.from({ length: count }, (_, index) => index * 2 < available ? 1 : 0)
   }
   const budget = available - (count - 1)
-  let fixed = states.reduce((sum, size) => sum + size, 0)
+  let client = 8
+  let fixed = states.reduce((sum, size) => sum + size, 0) + client
   while (fixed > budget - 3) {
     const largest = states.indexOf(Math.max(...states))
-    states[largest]!--
+    if (client > states[largest]!) client--
+    else states[largest]!--
     fixed--
   }
   const date = Math.min(18, Math.max(1, budget - fixed - 16))
   const flexible = budget - fixed - date
   const directory = Math.max(1, Math.floor(flexible * 0.4))
-  return [...states, date, flexible - directory, directory]
+  return [...states, date, flexible - directory, directory, client]
 }
 
 /** Formatting never emits database escapes; selected backgrounds preserve each field's color. */
@@ -100,7 +103,7 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
   const width = Math.max(1, Math.floor(options.width ?? 100))
   const prefixWidth = options.interactive ? Math.min(2, width) : 0
   const widths = columnWidths(width - prefixWidth, options.priorityMode ?? false)
-  const headings = ["A", "T", "STATE", ...(options.priorityMode ? ["PRIO"] : []), "LAST ACTIVITY", "TITLE", "PROJECT"]
+  const headings = ["A", "T", "STATE", ...(options.priorityMode ? ["PRIO"] : []), "LAST ACTIVITY", "TITLE", "PROJECT", "CLIENT"]
   const header = " ".repeat(prefixWidth) + headings.flatMap((value, index) => widths[index]! > 0
     ? [index < 3 ? centered(value, widths[index]!) : fit(value, widths[index]!)] : []).join(" ")
   const start = options.offset ?? 0
@@ -114,7 +117,7 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
       body.push(paint(options.labelGroups === false ? "─".repeat(width)
         : fit(`── ${lifecycleLabel(groupLifecycle(row))} ${"─".repeat(width)}`, width), "2"))
     }
-    const selected = row.sessionID === options.selectedID
+    const selected = sessionKey(row) === options.selectedID
     const lead = options.interactive ? (selected ? "> " : "  ").slice(0, prefixWidth) : ""
     const state = lifecycleLabel(row.lifecycle)
     const activity = row.activity === null ? "—" : activityIcons[row.activity]
@@ -130,10 +133,10 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
       return background + text.replaceAll("\x1b[0m", "\x1b[0m" + background)
         + " ".repeat(Math.max(0, width - Bun.stringWidth(text))) + "\x1b[0m"
     }
-    const values = [activity, terminal, state, ...(options.priorityMode ? [String(row.priority)] : []), time, row.title || "(untitled)", compactPath(row.directory)]
-    const colors = [activityColor, "90", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor]
+    const values = [activity, terminal, state, ...(options.priorityMode ? [String(row.priority)] : []), time, row.title || "(untitled)", compactPath(row.directory), clientOf(row) === "codex" ? "Codex" : "OpenCode"]
+    const colors = [activityColor, "90", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor, "2"]
     const cells = values.flatMap((value, cell) => widths[cell]! > 0 ? [paint(cell < 3 ? centered(value, widths[cell]!)
-      : fit(value, widths[cell]!, true, cell >= values.length - 2 ? "..." : "…"), colors[cell]!)] : [])
+      : fit(value, widths[cell]!, true, cell >= values.length - 3 && cell < values.length - 1 ? "..." : "…"), colors[cell]!)] : [])
     body.push(decorate(lead + cells.join(" ")))
   }
   const empty = options.emptyMessage ?? ["No sessions match this view.", options.interactive ? "a: show all projects" : "Use --all for all projects."]

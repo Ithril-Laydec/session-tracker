@@ -1,9 +1,12 @@
-import { realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { basename, dirname, join, resolve, relative, isAbsolute } from "node:path"
-import { createDesktopPorts } from "../bin/polybar"
+import { createDesktopPorts } from "./desktop-runtime"
 import { listRootSessions, type RootCatalogRow } from "./catalog"
 import { parseSnapshot, windowSlots, type Activity, type DesktopPorts, type DesktopSnapshot, type ProcessIdentity } from "./desktop"
 import type { Lifecycle } from "./model"
+import { clientOf, sessionKey, type Client } from "./client"
+import { listCodexRootSessions } from "./codex/catalog"
+import { defaultCodexDatabasePath } from "./codex/paths"
 
 export interface ListingRow extends RootCatalogRow {
   activity: Activity | null
@@ -19,11 +22,33 @@ export interface ListingRow extends RootCatalogRow {
 /** Native metadata is authoritative; runtime observations only add activity and location. */
 export async function loadListing(options: {
   databasePath: string
+  codexDatabasePath?: string
+  includeCodex?: boolean
+  onSourceError?: (client: Client, error: unknown) => void
   runtimeDirectory?: string
   ports?: DesktopPorts
 }): Promise<ListingRow[]> {
-  const rows: ListingRow[] = listRootSessions(options.databasePath).map((row) => ({
-    ...row, activity: null, activityObservedAt: null, slot: null, slots: [], live: false,
+  const combined = options.includeCodex || options.codexDatabasePath !== undefined
+  const catalogs: RootCatalogRow[] = []
+  const failures: unknown[] = []
+  let available = false
+  let codexDatabasePath = options.codexDatabasePath
+  if (combined && !codexDatabasePath) {
+    try { codexDatabasePath = defaultCodexDatabasePath() }
+    catch (error) { failures.push(error); options.onSourceError?.("codex", error) }
+  }
+  const sources = [
+    { client: "opencode" as const, path: options.databasePath, read: listRootSessions },
+    ...(combined && codexDatabasePath ? [{ client: "codex" as const, path: codexDatabasePath, read: listCodexRootSessions }] : []),
+  ]
+  for (const source of sources) {
+    if (combined && !existsSync(source.path)) continue
+    try { catalogs.push(...source.read(source.path)); available = true }
+    catch (error) { failures.push(error); options.onSourceError?.(source.client, error) }
+  }
+  if (failures.length && !available) throw failures[0]
+  const rows: ListingRow[] = catalogs.map((row) => ({
+    ...row, client: clientOf(row), activity: null, activityObservedAt: null, slot: null, slots: [], live: false,
   }))
   const ports = options.ports ?? (options.runtimeDirectory ? createDesktopPorts(options.runtimeDirectory) : undefined)
   const watch = (identities: readonly ProcessIdentity[]) => {
@@ -33,13 +58,15 @@ export async function loadListing(options: {
     }
   }
   if (!ports || !rows.length) { watch([]); return sortListing(rows) }
-  const sessions = new Map(rows.map((row) => [row.sessionID, row]))
+  const sessions = new Map(rows.map((row) => [sessionKey(row), row]))
   let snapshots: DesktopSnapshot[]
   let bootID: string
   try {
     snapshots = (await ports.readSnapshots()).flatMap((file) => {
       const snapshot = parseSnapshot(file.content)
-      return snapshot && sessions.has(snapshot.observation.sessionID) ? [snapshot] : []
+      if (snapshot && clientOf(snapshot.observation) === "codex" && snapshot.codexDatabasePath
+        && (!codexDatabasePath || resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath))) return []
+      return snapshot && sessions.has(sessionKey(snapshot.observation)) ? [snapshot] : []
     })
     if (!snapshots.length) { watch([]); return sortListing(rows) }
     bootID = await ports.readBootID()
@@ -64,7 +91,7 @@ export async function loadListing(options: {
   ))).filter((snapshot) => snapshot !== undefined)
   const selected = new Map<string, DesktopSnapshot[]>()
   for (const snapshot of live) {
-    const id = snapshot.observation.sessionID
+    const id = sessionKey(snapshot.observation)
     const observations = selected.get(id) ?? []
     observations.push(snapshot)
     selected.set(id, observations)
@@ -90,12 +117,12 @@ export async function loadListing(options: {
   let locations: Map<number, number>
   try { locations = windowSlots(await ports.readTree()) }
   catch {
-    for (const snapshot of located) sessions.get(snapshot.observation.sessionID)!.degraded = true
+    for (const snapshot of located) sessions.get(sessionKey(snapshot.observation))!.degraded = true
     return sortListing(rows)
   }
   const windows = new Map<number, Promise<readonly number[]>>()
   await Promise.all(located.map(async (snapshot) => {
-    const row = sessions.get(snapshot.observation.sessionID)!
+    const row = sessions.get(sessionKey(snapshot.observation))!
     const pid = snapshot.kitty!.pid
     let result = windows.get(pid)
     if (!result) {
@@ -155,7 +182,7 @@ export function filterListing(rows: readonly ListingRow[], filters: ListingFilte
     (!scope || within(row.directory, scope) || within(physicalPath(row.directory, physical), physicalPath(scope, physical))) &&
     (!filters.restore || row.terminal === "open") &&
     (!filters.lifecycle || row.lifecycle === filters.lifecycle) &&
-    terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}`).includes(term)),
+    terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}\n${clientOf(row)}`).includes(term)),
   )
 }
 
@@ -164,10 +191,10 @@ const lifecycleOrder: Record<Lifecycle, number> = { open: 0, archived: 1, stashe
 export function sortListing(rows: readonly ListingRow[], groupLifecycle = (row: ListingRow) => row.lifecycle): ListingRow[] {
   return [...rows].sort((left, right) =>
     lifecycleOrder[groupLifecycle(left)] - lifecycleOrder[groupLifecycle(right)] ||
-    right.updatedAt - left.updatedAt || left.sessionID.localeCompare(right.sessionID),
+    right.updatedAt - left.updatedAt || sessionKey(left).localeCompare(sessionKey(right)),
   )
 }
 
 export function sortPriorityListing(rows: readonly ListingRow[]): ListingRow[] {
-  return [...rows].sort((left, right) => right.priority - left.priority || left.sessionID.localeCompare(right.sessionID))
+  return [...rows].sort((left, right) => right.priority - left.priority || sessionKey(left).localeCompare(sessionKey(right)))
 }

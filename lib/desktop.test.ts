@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { watchSnapshots } from "../bin/polybar"
-import { createRefreshScheduler, parseProcessStat, queryDesktop, type DesktopPorts, type DesktopSnapshot, type SnapshotFile } from "./desktop"
+import { createRefreshScheduler, parseProcessStat, parseSnapshot, queryDesktop, type DesktopPorts, type DesktopSnapshot, type SnapshotFile } from "./desktop"
 
 const now = 100_000
 function snapshot(overrides: Partial<DesktopSnapshot["observation"]> = {}, pid = 100): DesktopSnapshot {
@@ -103,6 +103,27 @@ describe("desktop projection", () => {
     expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: "working", degraded: true } })
     fixture.files.splice(0, 2)
     expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: null, degraded: true } })
+  })
+
+  test("combines both clients in a slot with the same activity precedence", async () => {
+    const opencode = snapshot({ activity: "working", sessionID: "same" }, 100)
+    const codex = snapshot({ client: "codex", activity: "asking", sessionID: "same" }, 200)
+    const fixture = fixtures([opencode, codex])
+    expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: "asking", degraded: false } })
+    codex.observation.activity = "stopped"
+    expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: "working", degraded: false } })
+    opencode.observation.activity = "stopped"
+    expect(await queryDesktop(fixture.ports)).toEqual({ 2: { activity: "stopped", degraded: false } })
+  })
+
+  test("client parsing remains compatible with old observations and rejects unknown sources", () => {
+    expect(parseSnapshot(snapshot())?.observation.client).toBeUndefined()
+    const codex = snapshot({ client: "codex" })
+    codex.codexHome = "/home/user/.codex"
+    codex.codexDatabasePath = "/home/user/.codex/state_5.sqlite"
+    expect(parseSnapshot(codex)).toEqual(codex)
+    expect(parseSnapshot({ ...codex, observation: { ...codex.observation, client: "unknown" } })).toBeUndefined()
+    expect(parseSnapshot({ ...codex, codexDatabasePath: "relative/state.sqlite" })).toBeUndefined()
   })
 
   test("does not assign ambiguous Kitty windows to a guessed slot or use stale launch location", async () => {

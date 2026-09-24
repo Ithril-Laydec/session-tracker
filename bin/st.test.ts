@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { METADATA_KEY } from "../lib/model"
@@ -66,6 +66,39 @@ test("plain listing is safe for pipes and strips terminal control sequences from
   expect(output.stdout).not.toContain("\x1b")
   expect(output.stdout).not.toContain("\x07")
   expect(output.stdout).not.toContain("Child")
+})
+
+test("st combines both native catalogs, retains qualified activity dates and labels the final client column", async () => {
+  const { path, directory } = await fixture()
+  const codexPath = join(directory, "state_5.sqlite")
+  const db = new Database(codexPath)
+  db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,title TEXT,source TEXT,archived INTEGER,updated_at INTEGER)")
+  db.query("INSERT INTO threads VALUES(?,?,?,?,0,3)").run("ses_root", directory, "Codex root", "cli")
+  db.close()
+  const before = await readFile(codexPath)
+  const output = await run(["--db", path, "--codex-db", codexPath, "--json"], directory)
+  expect(output.code).toBe(0)
+  expect(output.stderr).toBe("")
+  const rows = JSON.parse(output.stdout)
+  expect(rows.filter((row: { sessionID: string }) => row.sessionID === "ses_root")).toHaveLength(2)
+  expect(rows.find((row: { client?: string }) => row.client === "codex")).toMatchObject({ lastActivityAt: 3000, sessionID: "ses_root", terminal: null })
+  expect(rows.find((row: { client?: string; sessionID: string }) => row.client === "opencode" && row.sessionID === "ses_root")).toMatchObject({ lastActivityAt: null })
+  const table = await run(["--db", path, "--codex-db", codexPath, "--list"], directory)
+  expect(table.stdout.split("\n")[0]!.trimEnd()).toEndWith("CLIENT")
+  expect(table.stdout).toContain("Codex")
+  expect(table.stdout).toContain("OpenCode")
+  expect(await readFile(codexPath)).toEqual(before)
+})
+
+test("explicit OpenCode DB ignores Codex configuration and invalid defaults disable only that source", async () => {
+  const { path, directory } = await fixture()
+  await writeFile(join(directory, "config.toml"), "not valid = [toml")
+  const env = { CODEX_HOME: directory, OPENCODE_DB: path }
+  expect(parseOptions(["--db", path], directory, env)).toMatchObject({ includeCodex: false, codexDatabasePath: undefined })
+  const mixed = parseOptions([], directory, env)
+  expect(mixed.includeCodex).toBe(false)
+  expect(mixed.codexError).toBeDefined()
+  expect(mixed.databasePath).toBe(path)
 })
 
 test("default st includes nested sessions recorded under another path to the same directory", async () => {

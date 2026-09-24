@@ -1,4 +1,6 @@
 import { Database } from "bun:sqlite"
+import { isAbsolute } from "node:path"
+import type { Client, SessionRef } from "./client"
 import { METADATA_KEY, readStoredState, record } from "./model"
 
 export interface RecoveryPlacement {
@@ -9,10 +11,11 @@ export interface RecoveryPlacement {
 }
 export interface RecoveryInfo {
   placement?: RecoveryPlacement
-  profile: "personal" | "gentle-ai"
+  profile?: "personal" | "gentle-ai"
+  codexHome?: string
+  codexDatabasePath?: string
 }
-export interface RecoverySession {
-  sessionID: string
+export interface RecoverySession extends SessionRef {
   directory: string
   title: string
   recovery?: RecoveryInfo
@@ -25,12 +28,17 @@ function isPlacement(value: unknown): value is RecoveryPlacement {
 }
 
 /** Invalid optional recovery data must not make a valid conversation unrestorable. */
-export function readRecoveryInfo(raw: unknown): RecoveryInfo | undefined {
+export function readRecoveryInfo(raw: unknown, client: Client = "opencode"): RecoveryInfo | undefined {
   if (!record(raw)) return
   const placement = isPlacement(raw.placement) ? {
     slot: raw.placement.slot, output: raw.placement.output, monitorIndex: raw.placement.monitorIndex,
   } : undefined
-  return { profile: raw.profile === "gentle-ai" ? "gentle-ai" : "personal", ...(placement ? { placement } : {}) }
+  return {
+    ...(client === "opencode" ? { profile: raw.profile === "gentle-ai" ? "gentle-ai" as const : "personal" as const } : {}),
+    ...(client === "codex" && typeof raw.codexHome === "string" && isAbsolute(raw.codexHome) ? { codexHome: raw.codexHome } : {}),
+    ...(client === "codex" && typeof raw.codexDatabasePath === "string" && isAbsolute(raw.codexDatabasePath) ? { codexDatabasePath: raw.codexDatabasePath } : {}),
+    ...(placement ? { placement } : {}),
+  }
 }
 
 interface SessionRow {

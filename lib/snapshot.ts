@@ -9,6 +9,8 @@ export interface Snapshot {
   process: ProcessIdentity
   kitty: ProcessIdentity | null
   profile?: "personal" | "gentle-ai"
+  codexHome?: string
+  codexDatabasePath?: string
   observation: Observation
 }
 export interface SnapshotPublisher {
@@ -48,6 +50,8 @@ export function createSnapshotPublisher(options: {
   instanceID?: string
   identities?: () => Promise<{ process: ProcessIdentity; kitty: ProcessIdentity | null }>
   profile?: "personal" | "gentle-ai"
+  codexHome?: string
+  codexDatabasePath?: string
 } = {}): SnapshotPublisher {
   const runtime = process.env.XDG_RUNTIME_DIR
   const directory = options.directory ?? (runtime ? join(runtime, "opencode-session-tracker-v2") : undefined)
@@ -78,7 +82,7 @@ export function createSnapshotPublisher(options: {
       if (removed) return Promise.resolve()
       const captured = structuredClone(observation)
       const state = JSON.stringify([
-        captured.sessionID, captured.directory, captured.title, captured.lifecycle,
+        captured.client ?? "opencode", captured.sessionID, captured.directory, captured.title, captured.lifecycle,
         captured.terminal, captured.activity, captured.error ?? null,
       ])
       pending = pending.catch(() => {}).then(async () => {
@@ -88,7 +92,10 @@ export function createSnapshotPublisher(options: {
           catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error }
         }
         binding ??= await identities()
-        const snapshot: Snapshot = { schemaVersion: 1, instanceID, ...binding, profile, observation: captured }
+        const snapshot: Snapshot = { schemaVersion: 1, instanceID, ...binding, profile, observation: captured,
+          ...(options.codexHome ? { codexHome: options.codexHome } : {}),
+          ...(options.codexDatabasePath ? { codexDatabasePath: options.codexDatabasePath } : {}),
+        }
         await mkdir(directory, { recursive: true, mode: 0o700 })
         await writeFile(temporary, JSON.stringify(snapshot) + "\n", { mode: 0o600 })
         await rename(temporary, path)

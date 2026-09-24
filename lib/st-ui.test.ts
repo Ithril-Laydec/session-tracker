@@ -122,7 +122,8 @@ describe("st table", () => {
       })], { width, interactive: true, color: true, selectedID: "one" })
       const text = stripVTControlCharacters(output)
       for (const value of ["▶", "○", "stash"]) expect(text).toContain(value)
-      expect(text).toContain(width >= 100 ? "Fix search results" : width >= 60 ? "Fix search" : "Fix ")
+      expect(text).toContain(width >= 100 ? "Fix search results" : "Fix ")
+      expect(text.split("\n")[1]!.trimEnd()).toEndWith("OpenCode")
       if (width < 100) expect(text).toContain("...")
       expect(text).not.toContain("SLOT")
       expect(text).not.toContain("10")
@@ -182,6 +183,31 @@ describe("st table", () => {
 })
 
 describe("st interaction", () => {
+  test("same native IDs in different clients keep independent selection and Tab grouping", async () => {
+    const records = [row("same", { title: "OpenCode root", updatedAt: 20 }), row("same", { client: "codex", title: "Codex root", updatedAt: 10 })]
+    const calls: string[] = []
+    const app = harness(records, { cycleLifecycle: async (key) => { calls.push(key); records[1]!.lifecycle = "archived" } })
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("down", "tab")
+    await app.frame((frame) => frame.includes("archived") && !frame.includes("saving"))
+    expect(calls).toEqual(["codex:same"])
+    expect(app.last.indexOf("OpenCode root")).toBeLessThan(app.last.indexOf("Codex root"))
+    app.keys.send("enter")
+    expect(await result).toEqual({ sessionID: "same", client: "codex", directory: "/projects/one" })
+  })
+
+  test("Codex move shortcut explains the limitation and keeps the selector usable", async () => {
+    const app = harness([row("codex-root", { client: "codex" })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("o")
+    await app.frame((frame) => frame.includes("Codex no permite"))
+    expect(app.exited).toBe(0)
+    app.keys.send("enter")
+    expect(await result).toEqual({ sessionID: "codex-root", client: "codex", directory: "/projects/one" })
+  })
+
   test("initial loading does not claim the database or view is empty", async () => {
     let resolve!: (rows: ListingRow[]) => void
     const app = harness([], { load: () => new Promise<ListingRow[]>((done) => { resolve = done }) })

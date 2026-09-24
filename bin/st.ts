@@ -5,13 +5,19 @@ import { emitKeypressEvents, type Key } from "node:readline"
 import { filterListing, loadListing, sortListing } from "../lib/listing"
 import { formatListing, runListingUI, type UIKey } from "../lib/st-ui"
 import { createProcessWatcher } from "../lib/process-watch"
-import { createDesktopPorts, subscribe as subscribeI3, watchSnapshots } from "./polybar"
-import { cycleLifecycle, adjustPriority, moveDirectory } from "../lib/actions"
+import { subscribe as subscribeI3, watchSnapshots } from "./polybar"
+import { createDesktopPorts } from "../lib/desktop-runtime"
+import { cycleLifecycle, moveDirectory } from "../lib/actions"
 import { createActivityReader } from "../lib/activity-reader"
 import { notifyCatalogChange } from "../lib/catalog-events"
 import { defaultDatabasePath } from "../lib/paths"
+import { clientOf, sessionKey, sessionRef } from "../lib/client"
+import { defaultCodexDatabasePath } from "../lib/codex/paths"
+import { cycleCodexLifecycle } from "../lib/codex/store"
+import { changePriorityOrder, priorityJournalPath, projectPriorityIntent, recoverPriorityIntent } from "../lib/priorities"
+import { assertCodexResumeDatabase, resumeCommand } from "../lib/resume"
 
-const help = `st — conversaciones de OpenCode (session-tracker)
+const help = `st — conversaciones de OpenCode y Codex (session-tracker)
 
 Uso:
   st                         Selector del directorio actual y descendientes
@@ -27,7 +33,8 @@ Opciones:
   -p, --project RUTA
   -l, --list     Listado sin selector; automático si la salida no es una TTY
   --restore      Intención de recuperación, aunque el proceso haya terminado
-  --db RUTA      Base de datos nativa alternativa
+  --db RUTA      Base OpenCode alternativa (sólo OpenCode salvo --codex-db)
+  --codex-db RUTA  Consulta una base Codex alternativa; combina ambos clientes
   --runtime-dir RUTA  Directorio de snapshots alternativo
   -h, --help
 
@@ -40,7 +47,9 @@ Organización: open → archived → stash → open. Terminal: ● abierta / ○
 Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
 En los listados, A es actividad y T es terminal; — indica estado desconocido.
 Incluye el historial nativo; terminal — indica que no hay intención de terminal guardada.
-Tab y prioridades guardan metadata en OpenCode. Los listados --list/--json son de sólo lectura.
+Tab y prioridades guardan los estados en el adaptador de cada cliente.
+La columna CLIENT identifica el cliente que se abrirá. Trasladar con o sólo está disponible en OpenCode.
+Los listados --list/--json son de sólo lectura.
 `
 
 export interface Options {
@@ -50,6 +59,10 @@ export interface Options {
   list: boolean
   json: boolean
   databasePath: string
+  codexDatabasePath?: string
+  includeCodex: boolean
+  codexError?: string
+  priorityJournal: string
   runtimeDirectory?: string
   launchFile?: string
 }
@@ -58,6 +71,8 @@ export function parseOptions(args: string[], cwd: string, env = process.env): Op
   const options: Options = {
     all: false, restore: false, list: false, json: false,
     databasePath: defaultDatabasePath(env),
+    includeCodex: true,
+    priorityJournal: priorityJournalPath(undefined, env),
     runtimeDirectory: env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "opencode-session-tracker-v2") : undefined,
   }
   for (let i = 0; i < args.length; i++) {
@@ -67,15 +82,25 @@ export function parseOptions(args: string[], cwd: string, env = process.env): Op
     else if (argument === "--restore") options.restore = true
     else if (argument === "--list" || argument === "-l") options.list = true
     else if (argument === "--json") options.json = true
-    else if (["--project", "-p", "--db", "--runtime-dir", "--launch-file"].includes(argument)) {
+    else if (["--project", "-p", "--db", "--codex-db", "--runtime-dir", "--launch-file"].includes(argument)) {
       const value = args[++i]
       if (!value || value.startsWith("--")) throw new Error(`Falta una ruta después de ${argument}`)
       const path = resolve(cwd, value)
       if (argument === "--project" || argument === "-p") { options.project = path; options.all = false }
       else if (argument === "--db") options.databasePath = path
+      else if (argument === "--codex-db") options.codexDatabasePath = path
       else if (argument === "--runtime-dir") options.runtimeDirectory = path
       else options.launchFile = path
     } else throw new Error(`Argumento desconocido: ${argument}. Usa st --help.`)
+  }
+  if (args.includes("--db")) {
+    options.includeCodex = args.includes("--codex-db")
+    if (!options.includeCodex) options.codexDatabasePath = undefined
+    options.priorityJournal = priorityJournalPath(options.databasePath, env)
+  }
+  if (options.includeCodex && !options.codexDatabasePath) {
+    try { options.codexDatabasePath = defaultCodexDatabasePath(env) }
+    catch (error) { options.includeCodex = false; options.codexError = error instanceof Error ? error.message : String(error) }
   }
   return options
 }
@@ -154,8 +179,18 @@ export async function main(args: string[]): Promise<void> {
   const cwd = process.cwd()
   const options = parseOptions(args, cwd)
   const ports = options.runtimeDirectory ? createDesktopPorts(options.runtimeDirectory) : undefined
-  const load = () => loadListing({ databasePath: options.databasePath, runtimeDirectory: options.runtimeDirectory, ports })
-  const activity = createActivityReader(options.databasePath)
+  const priorityPaths = { databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal }
+  const sourceErrors = new Map<string, string>()
+  const loadRaw = () => {
+    sourceErrors.clear()
+    if (options.codexError) sourceErrors.set("codex", options.codexError)
+    return loadListing({ databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath,
+      includeCodex: options.includeCodex, runtimeDirectory: options.runtimeDirectory, ports,
+      onSourceError: (client, error) => { sourceErrors.set(client, error instanceof Error ? error.message : String(error)) } })
+  }
+  const sourceWarning = () => [...sourceErrors].map(([client, error]) => `${client}: ${error}`).join(" · ")
+  const load = async () => projectPriorityIntent(await loadRaw(), priorityPaths)
+  const activity = createActivityReader(options.databasePath, options.codexDatabasePath)
   if (options.list || options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
     const interrupts = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal, index) => {
       const cancel = () => { activity.close(); process.exit([130, 143, 129][index]!) }
@@ -164,29 +199,32 @@ export async function main(args: string[]): Promise<void> {
     })
     try {
       const rows = sortListing(filterListing(await load(), { cwd, ...options }))
-      const dates = await activity.read(rows.map((row) => row.sessionID))
-      for (const row of rows) row.lastActivityAt = dates[row.sessionID] ?? null
+      if (sourceErrors.size) process.stderr.write(`st: ${sourceWarning()}\n`)
+      const dates = await activity.read(rows.map(sessionKey))
+      for (const row of rows) row.lastActivityAt = dates[sessionKey(row)] ?? null
       process.stdout.write(options.json ? JSON.stringify(rows, null, 2) + "\n"
         : formatListing(rows, { width: process.stdout.columns || 160, cwd, color: !!process.stdout.isTTY && !process.env.NO_COLOR }) + "\n")
     } finally { interrupts.forEach((off) => off()); activity.close() }
     return
   }
-  async function mutate(action: () => void) {
-    action()
+  await recoverPriorityIntent(options.priorityJournal)
+  async function mutate(action: () => void | Promise<void>) {
+    await action()
     try { await notifyCatalogChange(options.runtimeDirectory) }
     catch { throw new Error("Cambio guardado, pero no se pudo notificar a los otros listados y Polybar") }
   }
   const io = terminalIO()
   const selected = await runListingUI({
     load, cwd, all: options.all, project: options.project, restore: options.restore,
+    warning: sourceWarning,
     loadActivity: (ids) => activity.read(ids),
-    cycleLifecycle: (id) => mutate(() => { cycleLifecycle(options.databasePath, id) }),
-    async adjustPriority(id, direction, rows) {
-      const fresh = (await load()).filter((row) => row.lifecycle === "open" && row.terminal === "open" && row.live)
-      if (fresh.length !== rows.length || fresh.some((row) => !rows.some((previous) => previous.sessionID === row.sessionID && previous.priority === row.priority))) {
-        throw new Error("La lista de prioridades cambió; pulsa r para actualizarla")
-      }
-      await mutate(() => adjustPriority(options.databasePath, id, direction, rows))
+    cycleLifecycle: (key) => mutate(async () => {
+      const reference = sessionRef(key)
+      if (clientOf(reference) === "codex") await cycleCodexLifecycle(options.codexDatabasePath!, reference.sessionID)
+      else cycleLifecycle(options.databasePath, reference.sessionID)
+    }),
+    async adjustPriority(key, direction, rows) {
+      await mutate(() => changePriorityOrder({ ...priorityPaths, key, direction, expected: rows, load: loadRaw }))
     },
     ...io,
     subscribe(refresh) {
@@ -204,8 +242,10 @@ export async function main(args: string[]): Promise<void> {
     },
   }).finally(() => activity.close())
   if (!selected) return
+  if (clientOf(selected) === "codex") assertCodexResumeDatabase(options.codexDatabasePath!)
   if (selected.moveDirectory) {
-    const current = (await load()).find((row) => row.sessionID === selected.sessionID)
+    if (clientOf(selected) !== "opencode") throw new Error("Codex no permite trasladar una conversación desde st")
+    const current = (await load()).find((row) => sessionKey(row) === sessionKey(selected))
     if (!current) throw new Error("La conversación ya no existe")
     if (resolve(current.directory) !== resolve(selected.directory)) {
       if (current.live) throw new Error("Cierra la conversación en su terminal antes de trasladarla a otro directorio")
@@ -214,10 +254,11 @@ export async function main(args: string[]): Promise<void> {
   }
   if (options.launchFile) {
     if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || selected.directory.includes("\0")) throw new Error("Datos de sesión no válidos")
-    await writeFile(options.launchFile, `${selected.sessionID}\0${selected.directory}\0`, { mode: 0o600 })
+    await writeFile(options.launchFile, `${selected.sessionID}\0${selected.directory}\0${clientOf(selected)}\0`, { mode: 0o600 })
   } else {
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-    process.stdout.write(`cd -- ${quote(selected.directory)} && OC_PROFILE=personal op --session ${quote(selected.sessionID)}\n`)
+    const command = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${resumeCommand(selected).map(quote).join(" ")}`
+    process.stdout.write(`cd -- ${quote(selected.directory)} && ${command}\n`)
   }
 }
 

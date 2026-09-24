@@ -1,0 +1,25 @@
+import { afterEach, expect, test } from "bun:test"
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { assertCodexResumeDatabase, resumeCommand } from "./resume"
+
+const temporary: string[] = []
+afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
+
+test("resume routes native IDs to the corresponding client wrapper", () => {
+  expect(resumeCommand({ sessionID: "ses_root" })).toEqual(["op", "--session", "ses_root"])
+  expect(resumeCommand({ client: "codex", sessionID: "native-uuid" })).toEqual(["codex-tracked", "resume", "native-uuid"])
+  expect(() => resumeCommand({ client: "codex", sessionID: "id; arbitrary" })).toThrow()
+})
+
+test("alternate Codex catalogs cannot open the wrong database and equivalent aliases remain usable", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tracker-resume-")); temporary.push(directory)
+  const databasePath = join(directory, "state_5.sqlite"), alias = join(directory, "alias.sqlite")
+  await writeFile(databasePath, "fixture")
+  await symlink(databasePath, alias)
+  const env = { CODEX_HOME: directory, CODEX_SQLITE_HOME: directory }
+  expect(() => assertCodexResumeDatabase(databasePath, env)).not.toThrow()
+  expect(() => assertCodexResumeDatabase(alias, env)).not.toThrow()
+  expect(() => assertCodexResumeDatabase(join(directory, "other.sqlite"), env)).toThrow("sólo admite consultas")
+})

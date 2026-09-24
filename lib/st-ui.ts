@@ -1,3 +1,4 @@
+import { clientOf, sessionKey, type Client } from "./client"
 import { filterListing, sortListing, type ListingFilters, type ListingRow } from "./listing"
 import { fit, formatListing } from "./st-format"
 import { renderChrome, renderCount, renderMore } from "./st-chrome"
@@ -18,11 +19,13 @@ export interface ListingUIOptions extends ListingFilters {
   keys: AsyncIterable<UIKey>
   terminal: ListingTerminal
   subscribe?: (refresh: () => void) => () => void
+  warning?: () => string
+  /** Callback IDs are sessionKey values; selections below retain the native ID and client. */
   cycleLifecycle?: (sessionID: string) => Promise<void>
   adjustPriority?: (sessionID: string, direction: "up" | "down", rows: readonly ListingRow[]) => Promise<void>
   loadActivity?: (sessionIDs: readonly string[]) => Promise<Record<string, number | null>>
 }
-export interface ListingSelection { sessionID: string; directory: string; moveDirectory?: true }
+export interface ListingSelection { client?: Client; sessionID: string; directory: string; moveDirectory?: true }
 
 type UIEvent = { kind: "key"; key: UIKey } | { kind: "refresh" } | { kind: "rows"; rows: ListingRow[] }
   | { kind: "load-error"; error: unknown } | { kind: "fatal"; error: unknown } | { kind: "end" }
@@ -67,16 +70,16 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
   const activityCache = new Map<string, { signature: string; value: number | null; failed: boolean }>()
   let lastRender: string | undefined
   const originalLifecycle = new Map<string, ListingRow["lifecycle"]>()
-  const groupLifecycle = (row: ListingRow) => originalLifecycle.get(row.sessionID) ?? row.lifecycle
+  const groupLifecycle = (row: ListingRow) => originalLifecycle.get(sessionKey(row)) ?? row.lifecycle
 
   const priorityRows = (display = false) => rows.filter((row) => (display ? groupLifecycle(row) : row.lifecycle) === "open" && row.terminal === "open" && row.live)
-    .sort((left, right) => right.priority - left.priority || left.sessionID.localeCompare(right.sessionID))
+    .sort((left, right) => right.priority - left.priority || sessionKey(left).localeCompare(sessionKey(right)))
   const filter = () => {
-    const previous = filtered[selected]?.sessionID
+    const previous = filtered[selected] ? sessionKey(filtered[selected]!) : undefined
     filtered = priorityMode
       ? filterListing(priorityRows(true), { all: true, search })
       : sortListing(filterListing(rows, { ...options, all, project, search }), groupLifecycle)
-    const same = previous ? filtered.findIndex((row) => row.sessionID === previous) : -1
+    const same = previous ? filtered.findIndex((row) => sessionKey(row) === previous) : -1
     selected = same >= 0 ? same : Math.max(0, Math.min(selected, filtered.length - 1))
   }
   const clearSearch = (reorder = false) => {
@@ -91,8 +94,8 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
     // Refreshing a visible list must not swallow a keystroke. The action revalidates the ID in the DB.
     if (mutating || !loaded || !action) return
     // Retain this grouping through the write and all resulting filesystem refreshes.
-    if (keepPosition && !originalLifecycle.has(keepPosition.sessionID)) {
-      originalLifecycle.set(keepPosition.sessionID, keepPosition.lifecycle)
+    if (keepPosition && !originalLifecycle.has(sessionKey(keepPosition))) {
+      originalLifecycle.set(sessionKey(keepPosition), keepPosition.lifecycle)
     }
     mutating = true
     mutationError = ""
@@ -103,8 +106,8 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
   }
   const loadVisibleActivity = (visible: readonly ListingRow[]) => {
     if (!options.loadActivity || activityLoading) return
-    const versions = visible.filter((row) => activityCache.get(row.sessionID)?.signature !== activitySignature(row))
-      .map((row) => ({ sessionID: row.sessionID, signature: activitySignature(row) }))
+    const versions = visible.filter((row) => activityCache.get(sessionKey(row))?.signature !== activitySignature(row))
+      .map((row) => ({ sessionID: sessionKey(row), signature: activitySignature(row) }))
     if (!versions.length) return
     activityLoading = true
     const generation = activityGeneration
@@ -141,7 +144,7 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
       : [search ? "No sessions match this search." : priorityMode ? "No open sessions with a live terminal." : "No sessions in this view.",
         !all || project ? `a: show ${rows.length} across all projects` : "/: edit search · r: reload"]
     const tableOptions = {
-      width, color: true, interactive: true, selectedID: current?.sessionID, emptyMessage,
+      width, color: true, interactive: true, selectedID: current ? sessionKey(current) : undefined, emptyMessage,
       cwd: options.cwd, priorityMode, groupLifecycle, showHeader: false, labelGroups: false,
     }
     let table = formatListing(filtered, { ...tableOptions, offset, limit: count })
@@ -162,7 +165,7 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
     const footer = !loaded ? fit(initialLoading ? "loading…" : "load failed", width, false)
       : renderCount(total, filtered.length, search !== "", width, mutating ? "saving…" : loading ? "loading…" : undefined)
     const failure = mutationError ? `Action failed: ${mutationError}` : error ? `Refresh failed: ${error} · r retry`
-      : activityError ? `Activity dates unavailable: ${activityError} · r retry` : ""
+      : activityError ? `Activity dates unavailable: ${activityError} · r retry` : options.warning?.() ?? ""
     const lines = [...top, ...body, fit(failure, width, false), footer]
     const rendered = lines.join("\n").split("\n").slice(0, height).join("\n")
     if (rendered !== lastRender) {
@@ -204,12 +207,12 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
         if (event.generation === activityGeneration) {
           let matched = false
           for (const requested of event.versions) {
-            const row = rows.find((candidate) => candidate.sessionID === requested.sessionID && activitySignature(candidate) === requested.signature)
+            const row = rows.find((candidate) => sessionKey(candidate) === requested.sessionID && activitySignature(candidate) === requested.signature)
             if (!row) continue
             matched = true
-            const candidate = event.dates?.[row.sessionID]
+            const candidate = event.dates?.[sessionKey(row)]
             const value = typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null
-            activityCache.set(row.sessionID, { signature: requested.signature, value, failed: event.error !== undefined })
+            activityCache.set(sessionKey(row), { signature: requested.signature, value, failed: event.error !== undefined })
             row.lastActivityAt = value
           }
           if (matched && event.error !== undefined) activityError = event.error instanceof Error ? event.error.message : String(event.error)
@@ -221,12 +224,12 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
         if (event.kind === "rows") {
           rows = event.rows
           if (options.loadActivity) {
-            const ids = new Set(rows.map((row) => row.sessionID))
+            const ids = new Set(rows.map((row) => sessionKey(row)))
             for (const id of activityCache.keys()) if (!ids.has(id)) activityCache.delete(id)
             for (const row of rows) {
-              const cached = activityCache.get(row.sessionID)
+              const cached = activityCache.get(sessionKey(row))
               if (cached?.signature === activitySignature(row)) row.lastActivityAt = cached.value
-              else { activityCache.delete(row.sessionID); row.lastActivityAt = null }
+              else { activityCache.delete(sessionKey(row)); row.lastActivityAt = null }
             }
           }
           loaded = true; error = ""; filter()
@@ -240,7 +243,8 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
         if (key === "enter" && searching) searching = false
         else if ((key === "enter" || (!searching && key === "o")) && !mutating) {
           const row = filtered[selected]
-          if (row) return { sessionID: row.sessionID, directory: key === "o" ? options.cwd : row.directory, ...(key === "o" ? { moveDirectory: true as const } : {}) }
+          if (row && key === "o" && clientOf(row) === "codex") mutationError = "Codex no permite trasladar una conversación desde st; ábrela con Enter"
+          else if (row) return { sessionID: row.sessionID, ...(row.client ? { client: row.client } : {}), directory: key === "o" ? options.cwd : row.directory, ...(key === "o" ? { moveDirectory: true as const } : {}) }
         } else if (key === "escape") {
           const leavePriorities = !searching && priorityMode
           if (leavePriorities) priorityMode = false
@@ -267,14 +271,14 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
         else if (key === "p") { priorityMode = !priorityMode; clearSearch(true) }
         else if (key === "tab" || key === "\t") {
           const row = filtered[selected]
-          if (row) mutate(options.cycleLifecycle ? () => options.cycleLifecycle!(row.sessionID) : undefined, row)
+          if (row) mutate(options.cycleLifecycle ? () => options.cycleLifecycle!(sessionKey(row)) : undefined, row)
         } else if (priorityMode && (key === "alt-up" || key === "alt-down")) {
           const row = filtered[selected]
           const eligible = priorityRows()
           if (row && options.adjustPriority && !mutating && loaded) {
             originalLifecycle.clear()
             filter()
-            mutate(() => options.adjustPriority!(row.sessionID, key === "alt-up" ? "up" : "down", eligible))
+            mutate(() => options.adjustPriority!(sessionKey(row), key === "alt-up" ? "up" : "down", eligible))
           }
         }
       }

@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite"
+import type { Client } from "./client"
 import { METADATA_KEY, readStoredState, record, type SourceSession, type TrackerState } from "./model"
 
-export interface CatalogRow extends TrackerState { directory: string; title: string; updatedAt: number }
+export interface CatalogRow extends TrackerState { client?: Client; directory: string; title: string; updatedAt: number }
 
 export interface RootCatalogRow extends Omit<CatalogRow, "schemaVersion" | "terminal" | "priority"> {
   schemaVersion: 1 | null

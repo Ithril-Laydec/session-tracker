@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Launch the native Codex TUI and restore this terminal even after process death.
+
+No PTY proxy, server, or replacement client: Codex inherits the original terminal.
+Subcommands such as app-server and exec are passed directly to the native binary.
+"""
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+
+
+NON_INTERACTIVE = {
+    "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin",
+    "app-server", "remote-control", "completion", "update", "doctor", "sandbox",
+    "debug", "apply", "a", "queue", "archive", "delete", "migrate-rollouts",
+    "unarchive", "cloud", "exec-server", "features", "help",
+}
+VALUE_OPTIONS = {
+    "-c", "--config", "-C", "--cd", "-p", "--profile", "-m", "--model",
+    "-s", "--sandbox", "-a", "--ask-for-approval", "--local-provider", "--enable",
+    "--disable", "--remote", "--remote-auth-token-env", "--add-dir", "-i", "--image",
+}
+
+
+def is_local_tui(arguments):
+    """Recognize documented CLI modes without interpreting prompts or shell syntax."""
+    skip = False
+    first_positional = None
+    for arg in arguments:
+        if skip:
+            skip = False
+            continue
+        if arg == "--":
+            break
+        if arg in ("-h", "--help", "-V", "--version", "--remote") or arg.startswith("--remote="):
+            return False
+        if arg in VALUE_OPTIONS:
+            skip = True
+            continue
+        if not arg.startswith("-") and first_positional is None:
+            first_positional = arg
+    return first_positional not in NON_INTERACTIVE
+
+
+# Codex 0.156.1 tui.rs::restore_after_exit, alternate_screen.rs and keyboard_modes.rs:
+# leave mouse/alternate-scroll modes, restore both keyboard stacks, bracketed paste,
+# focus reporting, and the user's cursor shape. Ending synchronized output also
+# makes cleanup visible if the process died partway through drawing a frame.
+TERMINAL_CLEANUP = (
+    b"\x1b[?2026l"
+    b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
+    b"\x1b[<1u\x1b[?1007l\x1b[?1049l"
+    b"\x1b[<1u\x1b[<u\x1b[>4;0m"
+    b"\x1b[?2004l\x1b[?1004l\x1b[0 q\x1b[?25h"
+)
+
+
+def main():
+    native = shutil.which("codex")
+    if not native or os.path.realpath(native) == os.path.realpath(__file__):
+        print("No se encuentra el binario nativo de Codex en PATH", file=sys.stderr)
+        return 127
+    arguments = sys.argv[1:]
+    interactive = is_local_tui(arguments)
+    if not interactive:
+        os.execv(native, [native, *arguments])
+    if "--no-daemon" not in arguments:
+        arguments = ["--no-daemon", *arguments]
+    if not os.isatty(0) or not os.isatty(1):
+        os.execv(native, [native, *arguments])
+
+    original = termios.tcgetattr(0)
+    child = None
+    pending_signal = None
+
+    def forward(signum, _frame):
+        nonlocal pending_signal
+        pending_signal = signum
+        if child is not None and child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except ProcessLookupError:
+                pass
+
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, forward)
+    try:
+        child = subprocess.Popen([native, *arguments])
+        if pending_signal is not None:
+            forward(pending_signal, None)
+        status = child.wait()
+        return status if status >= 0 else 128 - status
+    except OSError:
+        print("No se pudo iniciar Codex", file=sys.stderr)
+        return 127
+    finally:
+        try:
+            os.write(1, TERMINAL_CLEANUP)
+        except OSError:
+            pass  # The terminal itself may have been closed.
+        try:
+            termios.tcsetattr(0, termios.TCSANOW, original)
+        except termios.error:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

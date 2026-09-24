@@ -1,3 +1,6 @@
+import { isAbsolute } from "node:path"
+import type { Client } from "./client"
+
 export type Activity = "working" | "stopped" | "asking"
 
 export interface ProcessIdentity {
@@ -12,8 +15,11 @@ export interface DesktopSnapshot {
   process: ProcessIdentity
   kitty: ProcessIdentity | null
   profile?: "personal" | "gentle-ai"
+  codexHome?: string
+  codexDatabasePath?: string
   observation: {
     sessionID: string
+    client?: Client
     directory: string
     title: string
     lifecycle: "open" | "archived" | "stashed"
@@ -54,9 +60,12 @@ function identity(value: unknown): value is ProcessIdentity {
 export function parseSnapshot(value: unknown): DesktopSnapshot | undefined {
   if (!object(value) || value.schemaVersion !== 1 || typeof value.instanceID !== "string" ||
     !(value.profile === undefined || value.profile === "personal" || value.profile === "gentle-ai") ||
+    !(value.codexHome === undefined || (typeof value.codexHome === "string" && isAbsolute(value.codexHome))) ||
+    !(value.codexDatabasePath === undefined || (typeof value.codexDatabasePath === "string" && isAbsolute(value.codexDatabasePath))) ||
     !identity(value.process) || !(value.kitty === null || identity(value.kitty)) || !object(value.observation)) return
   const observation = value.observation
   if (typeof observation.sessionID !== "string" || observation.sessionID.length === 0 ||
+    !(observation.client === undefined || observation.client === "opencode" || observation.client === "codex") ||
     typeof observation.directory !== "string" || typeof observation.title !== "string" ||
     !(typeof observation.lifecycle === "string" && ["open", "archived", "stashed"].includes(observation.lifecycle)) ||
     !(typeof observation.terminal === "string" && ["open", "closed"].includes(observation.terminal)) ||

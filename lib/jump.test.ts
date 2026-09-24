@@ -7,6 +7,8 @@ import { compareJumpRows, jumpCandidate, jumpWindows } from "./jump"
 import { METADATA_KEY } from "./model"
 import type { DesktopPorts, DesktopSnapshot } from "./desktop"
 import type { ListingRow } from "./listing"
+import { clientOf } from "./client"
+import { CODEX_ATTACHMENT_TYPE } from "./codex/store"
 
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
@@ -31,10 +33,26 @@ async function fixture(rows: ListingRow[], snapshots: DesktopSnapshot[]) {
   const database = new Database(databasePath)
   database.exec("CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, metadata TEXT, time_archived INTEGER, time_updated INTEGER)")
   const insert = database.query("INSERT INTO session VALUES (?,NULL,?,?,?,?,?)")
-  for (const row of rows) insert.run(row.sessionID, row.directory, row.title, JSON.stringify({ [METADATA_KEY]: {
+  for (const row of rows.filter((row) => clientOf(row) === "opencode")) insert.run(row.sessionID, row.directory, row.title, JSON.stringify({ [METADATA_KEY]: {
     schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority,
   } }), null, row.updatedAt)
   database.close()
+  let codexDatabasePath: string | undefined
+  const codexRows = rows.filter((row) => clientOf(row) === "codex")
+  if (codexRows.length) {
+    codexDatabasePath = join(directory, "state_5.sqlite")
+    const codex = new Database(codexDatabasePath)
+    codex.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,title TEXT,source TEXT,archived INTEGER,updated_at INTEGER)")
+    codex.exec("CREATE TABLE thread_attachments(id TEXT,thread_id TEXT,attachment_type TEXT,identity_key TEXT,payload TEXT)")
+    for (const row of codexRows) {
+      codex.query("INSERT INTO threads VALUES (?,?,?,'cli',?,?)").run(row.sessionID, row.directory, row.title, row.lifecycle === "archived" ? 1 : 0, row.updatedAt / 1000)
+      codex.query("INSERT INTO thread_attachments VALUES (?,?,?,?,?)").run(row.sessionID, row.sessionID, CODEX_ATTACHMENT_TYPE, "1:fixture", JSON.stringify({
+        journalVersion: 1, sessionID: row.sessionID, revision: 1,
+        state: { schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority },
+      }))
+    }
+    codex.close()
+  }
   const calls = { tree: 0, snapshots: 0, boot: 0, processes: [] as number[], windows: [] as number[] }
   const ports: DesktopPorts = {
     now: () => 9_000_000,
@@ -49,7 +67,7 @@ async function fixture(rows: ListingRow[], snapshots: DesktopSnapshot[]) {
       ] }] }
     },
   }
-  return { databasePath, ports, calls }
+  return { databasePath, ...(codexDatabasePath ? { codexDatabasePath } : {}), ports, calls }
 }
 
 test("Mod+p ordering is asking, stopped, working, unknown, then priority, oldest idle and ID", () => {
@@ -147,4 +165,25 @@ test("desktop query failures are errors instead of silently falling back to a le
   const setup = await fixture([row("root", "stopped")], [snapshot("root", 10)])
   setup.ports.readTree = async () => { throw new Error("i3 unavailable") }
   await expect(jumpCandidate(setup)).rejects.toThrow("i3 unavailable")
+})
+
+test("Mod+p compares both clients using native priority and preserves the selected client's identity", async () => {
+  const codex = { ...row("codex-root", "asking", 3), client: "codex" as const, lifecycle: "stashed" as const }
+  const observation = snapshot(codex.sessionID, 20, "asking")
+  observation.observation.client = "codex"
+  const setup = await fixture([row("oc-root", "asking", 2), codex], [snapshot("oc-root", 10, "asking"), observation])
+  expect(await jumpCandidate(setup)).toEqual({ client: "codex", sessionID: "codex-root", workspace: 13, monitor: "HDMI-1", x11_window: 1120 })
+})
+
+test("focusing OpenCode does not exclude Codex with the same native ID", async () => {
+  const codex = { ...row("same", "asking"), client: "codex" as const }
+  const observation = snapshot("same", 20, "asking")
+  observation.observation.client = "codex"
+  const setup = await fixture([row("same", "asking"), codex], [snapshot("same", 10, "asking"), observation])
+  setup.ports.readTree = async () => ({ nodes: [{ type: "output", name: "DP-1", nodes: [
+    { type: "workspace", num: 4, nodes: [{ window: 1110, focused: true }, { window: 1120 }] },
+  ] }] })
+  expect(await jumpCandidate(setup)).toEqual({ client: "codex", sessionID: "same", workspace: 4, monitor: "DP-1", x11_window: 1120 })
+  observation.codexDatabasePath = "/another-home/state_5.sqlite"
+  expect(await jumpCandidate(setup)).toBeUndefined()
 })

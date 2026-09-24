@@ -1,9 +1,12 @@
-import { createDesktopPorts } from "../bin/polybar"
+import { createDesktopPorts } from "./desktop-runtime"
+import { resolve } from "node:path"
+import { clientOf, sessionKey, type SessionRef } from "./client"
+import { defaultCodexDatabasePath } from "./codex/paths"
 import { parseSnapshot, type DesktopPorts, type ProcessIdentity } from "./desktop"
 import { loadListing, type ListingRow } from "./listing"
+import { projectPriorityIntent } from "./priorities"
 
-export interface JumpCandidate {
-  sessionID: string
+export interface JumpCandidate extends SessionRef {
   workspace: number
   monitor: string
   x11_window: number
@@ -41,10 +44,11 @@ const activityOrder = { asking: 3, stopped: 2, working: 1 }
 
 /** Preserve Mod+p's original activity/priority ordering without lifecycle exclusions. */
 export function compareJumpRows(left: ListingRow, right: ListingRow): number {
+  const leftID = sessionKey(left), rightID = sessionKey(right)
   return (right.activity === null ? 0 : activityOrder[right.activity]) - (left.activity === null ? 0 : activityOrder[left.activity]) ||
     right.priority - left.priority ||
     (left.activity === "stopped" && right.activity === "stopped" ? left.updatedAt - right.updatedAt : 0) ||
-    (left.sessionID < right.sessionID ? -1 : left.sessionID > right.sessionID ? 1 : 0)
+    (leftID < rightID ? -1 : leftID > rightID ? 1 : 0)
 }
 
 /** All consumers within this read share one desktop observation, not repeated i3/xdotool calls. */
@@ -72,17 +76,26 @@ function memoDesktop(ports: DesktopPorts): DesktopPorts {
 
 export async function jumpCandidate(options: {
   databasePath: string
+  codexDatabasePath?: string
+  includeCodex?: boolean
+  priorityJournal?: string
   runtimeDirectory?: string
   ports?: DesktopPorts
 }): Promise<JumpCandidate | undefined> {
   if (!options.ports && !options.runtimeDirectory) throw new Error("Missing tracker runtime directory")
   const ports = memoDesktop(options.ports ?? createDesktopPorts(options.runtimeDirectory!))
-  const rows = await loadListing({ databasePath: options.databasePath, ports })
+  const loaded = await loadListing({ ...options, ports })
+  const rows = options.priorityJournal ? projectPriorityIntent(loaded, {
+    databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal,
+  }) : loaded
   if (!rows.length) return
-  const sessions = new Map(rows.map((row) => [row.sessionID, row]))
+  const sessions = new Map(rows.map((row) => [sessionKey(row), row]))
+  const codexDatabasePath = options.codexDatabasePath ?? (rows.some((row) => clientOf(row) === "codex") ? defaultCodexDatabasePath() : undefined)
   const snapshots = (await ports.readSnapshots()).flatMap((file) => {
     const snapshot = parseSnapshot(file.content)
-    return snapshot && snapshot.kitty && sessions.has(snapshot.observation.sessionID) ? [snapshot] : []
+    if (!snapshot || !snapshot.kitty || !sessions.has(sessionKey(snapshot.observation))) return []
+    if (clientOf(snapshot.observation) === "codex" && snapshot.codexDatabasePath && codexDatabasePath && resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath)) return []
+    return [snapshot]
   })
   if (!snapshots.length) return
   const bootID = await ports.readBootID()
@@ -106,14 +119,16 @@ export async function jumpCandidate(options: {
     const location = locations.get(x11_window)
     if (!location) continue
     if (focused.has(x11_window)) {
-      focusedSessions.add(snapshot.observation.sessionID)
+      focusedSessions.add(sessionKey(snapshot.observation))
       continue
     }
-    const row = sessions.get(snapshot.observation.sessionID)!
-    candidates.push({ row, target: { sessionID: row.sessionID, ...location, x11_window } })
+    const row = sessions.get(sessionKey(snapshot.observation))!
+    candidates.push({ row, target: {
+      sessionID: row.sessionID, ...(clientOf(row) === "codex" ? { client: "codex" as const } : {}), ...location, x11_window,
+    } })
   }
   // A conversation can be open in several TUIs; exclude the focused conversation everywhere.
-  const available = candidates.filter(({ row }) => !focusedSessions.has(row.sessionID))
+  const available = candidates.filter(({ row }) => !focusedSessions.has(sessionKey(row)))
   available.sort((left, right) => compareJumpRows(left.row, right.row) || left.target.x11_window - right.target.x11_window)
   return available[0]?.target
 }

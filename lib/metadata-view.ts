@@ -1,38 +1,73 @@
 import { Database } from "bun:sqlite"
+import { resolve } from "node:path"
+import { clientOf, sessionKey } from "./client"
+import { defaultCodexDatabasePath } from "./codex/paths"
+import { readCodexState } from "./codex/store"
 import { parseSnapshot, type SnapshotFile } from "./desktop"
-import { readStoredState, record } from "./model"
+import { readStoredState, record, type StoredTrackerState } from "./model"
 
-/** Live activity comes from the process; organization and terminal intent always come from SQLite. */
-export function applyStoredStates(databasePath: string, files: readonly SnapshotFile[]): SnapshotFile[] {
+interface StoredStateSources {
+  codexDatabasePath?: string
+  readCodexState?: typeof readCodexState
+}
+
+/** Native organization wins; failure in one client never clears the other client's activity. */
+export function applyStoredStates(databasePath: string, files: readonly SnapshotFile[], sources: StoredStateSources = {}): SnapshotFile[] {
   const snapshots = files.flatMap((file) => {
     const snapshot = parseSnapshot(file.content)
     return snapshot ? [{ file, snapshot }] : []
   })
   if (!snapshots.length) return []
-  const database = new Database(databasePath, { readonly: true, strict: true })
+  let database: Database | undefined
+  let opencodeFailure: string | undefined
+  let select: ReturnType<Database["query"]> | undefined
+  if (snapshots.some(({ snapshot }) => clientOf(snapshot.observation) === "opencode")) {
+    try {
+      database = new Database(databasePath, { readonly: true, strict: true })
+      select = database.query("SELECT id, directory, title, metadata FROM session WHERE id=? AND parent_id IS NULL")
+    } catch (error) { opencodeFailure = error instanceof Error ? error.message : String(error) }
+  }
+  let codexDatabasePath = sources.codexDatabasePath
+  let codexFailure: string | undefined
+  if (!codexDatabasePath && snapshots.some(({ snapshot }) => clientOf(snapshot.observation) === "codex")) {
+    try { codexDatabasePath = defaultCodexDatabasePath() }
+    catch (error) { codexFailure = error instanceof Error ? error.message : String(error) }
+  }
+  const states = new Map<string, { state?: StoredTrackerState; error?: string }>()
   try {
-    const select = database.query<{
-      id: string; directory: string; title: string; metadata: string | null
-    }, [string]>("SELECT id, directory, title, metadata FROM session WHERE id=? AND parent_id IS NULL")
-    const states = new Map<string, ReturnType<typeof readStoredState>>()
     return snapshots.flatMap(({ file, snapshot }) => {
-      const id = snapshot.observation.sessionID
-      if (!states.has(id)) {
-        const row = select.get(id)
-        let state: ReturnType<typeof readStoredState>
-        try {
-          const metadata: unknown = row?.metadata ? JSON.parse(row.metadata) : undefined
-          if (row && (metadata === undefined || record(metadata))) {
-            state = readStoredState({ ...row, metadata })
-          }
-        } catch { /* Invalid metadata cannot authorize a visible open terminal. */ }
-        states.set(id, state)
+      const client = clientOf(snapshot.observation)
+      // This reader represents one configured home. Never join a different native catalog by ID.
+      if (client === "codex" && snapshot.codexDatabasePath && codexDatabasePath && resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath)) return []
+      const key = sessionKey(snapshot.observation)
+      if (!states.has(key)) {
+        let state: StoredTrackerState | undefined
+        let failure = client === "opencode" ? opencodeFailure : codexFailure
+        if (!failure) {
+          try {
+            if (client === "codex") state = (sources.readCodexState ?? readCodexState)(codexDatabasePath!, snapshot.observation.sessionID)
+            else {
+              const row = select!.get(snapshot.observation.sessionID) as {
+                id: string; directory: string; title: string; metadata: string | null
+              } | null
+              // Malformed or missing tracker metadata cannot authorize a visible open terminal.
+              try {
+                const metadata: unknown = row?.metadata ? JSON.parse(row.metadata) : undefined
+                if (row && (metadata === undefined || record(metadata))) state = readStoredState({ ...row, metadata })
+              } catch { /* Invalid stored metadata is not a database outage. */ }
+            }
+          } catch (error) { failure = error instanceof Error ? error.message : String(error) }
+        }
+        states.set(key, { state, error: failure })
       }
-      const state = states.get(id)
+      const { state, error } = states.get(key)!
+      if (error) return [{ ...file, content: { ...snapshot, observation: {
+        ...snapshot.observation, activity: null, error: `${client} metadata unavailable: ${error}`,
+      } } }]
       if (!state?.terminal) return []
       return [{ ...file, content: { ...snapshot, observation: {
         ...snapshot.observation, lifecycle: state.lifecycle, terminal: state.terminal,
       } } }]
     })
-  } finally { database.close() }
+  } finally { database?.close() }
 }

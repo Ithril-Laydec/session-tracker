@@ -1,26 +1,52 @@
 #!/usr/bin/env bun
-import { execFile, spawn } from "node:child_process"
-import { watch, type FSWatcher } from "node:fs"
-import { readdir, readFile, stat } from "node:fs/promises"
+import { spawn } from "node:child_process"
+import { watch } from "node:fs"
+import { stat } from "node:fs/promises"
 import { basename, dirname, join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import type { Readable } from "node:stream"
-import { promisify } from "node:util"
-import { createRefreshScheduler, parseProcessStat, queryDesktop, type DesktopPorts, type SlotProjection } from "../lib/desktop"
+import { createRefreshScheduler, queryDesktop, type SlotProjection } from "../lib/desktop"
 import { createProcessWatcher } from "../lib/process-watch"
-import { applyStoredStates } from "../lib/metadata-view"
+import { createDesktopPorts } from "../lib/desktop-runtime"
+export { createDesktopPorts } from "../lib/desktop-runtime"
 import { defaultDatabasePath } from "../lib/paths"
 
-const exec = promisify(execFile)
+interface SnapshotWatchPorts {
+  stat(path: string): Promise<{ dev: number | bigint; ino: number | bigint; isDirectory(): boolean }>
+  watch(path: string, listener: (filename: string | null) => void): { close(): void; on(event: "error", callback: () => void): unknown }
+  later(callback: () => void, milliseconds: number): () => void
+}
+const snapshotWatchPorts: SnapshotWatchPorts = {
+  stat,
+  watch: (path, listener) => watch(path, (_event, filename) => listener(filename)),
+  later(callback, milliseconds) { const timer = setTimeout(callback, milliseconds); return () => clearTimeout(timer) },
+}
 
 /** Watch the directory and its creation boundary, including before the first publisher exists. */
-export function watchSnapshots(directory: string, onChange: () => void) {
+export function watchSnapshots(directory: string, onChange: () => void, ports: SnapshotWatchPorts = snapshotWatchPorts) {
   const target = resolve(directory)
-  const watchers = new Map<string, { watcher: FSWatcher; inode: string }>()
+  const watchers = new Map<string, { watcher: ReturnType<SnapshotWatchPorts["watch"]>; inode: string }>()
+  const publications = new Map<string, { attempts: number; cancel?: () => void }>()
   let stopped = false
   let pending = false
   let connecting: Promise<void> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
+  function followPublication(path: string) {
+    if (publications.has(path)) return
+    const publication = { attempts: 0 } as { attempts: number; cancel?: () => void }
+    publications.set(path, publication)
+    const inspect = async () => {
+      let pending = false
+      try { await ports.stat(path); pending = true } catch { /* Rename/unlink completes publication. */ }
+      if (stopped || publications.get(path) !== publication) return
+      if (pending && ++publication.attempts < 200) publication.cancel = ports.later(() => { void inspect() }, 10)
+      else {
+        publications.delete(path)
+        onChange()
+      }
+    }
+    publication.cancel = ports.later(() => { void inspect() }, 0)
+  }
   function disconnect(path: string) {
     watchers.get(path)?.watcher.close()
     watchers.delete(path)
@@ -32,7 +58,7 @@ export function watchSnapshots(directory: string, onChange: () => void) {
     let child: string | undefined
     while (true) {
       try {
-        const info = await stat(candidate)
+        const info = await ports.stat(candidate)
         if (stopped) return
         if (info.isDirectory()) desired.set(candidate, { inode: `${info.dev}:${info.ino}`, child })
         if (candidate !== target) break
@@ -48,9 +74,11 @@ export function watchSnapshots(directory: string, onChange: () => void) {
     for (const [path, entry] of watchers) if (desired.get(path)?.inode !== entry.inode) { disconnect(path); changed = true }
     for (const [path, entry] of desired) {
       if (watchers.has(path)) continue
-      const watcher = watch(path, (_event, filename) => {
+      const watcher = ports.watch(path, (filename) => {
         if (entry.child && filename !== null && String(filename) !== entry.child) return
-        // Atomic publication can report only the temporary name. All target changes count.
+        // Bun may report only the temporary creation, before rename commits the final JSON.
+        // Refresh immediately, then follow only that in-flight publication for at most two seconds.
+        if (path === target && filename?.endsWith(".tmp") && basename(filename) === filename) followPublication(join(path, filename))
         onChange()
         void reconnect()
       })
@@ -82,48 +110,9 @@ export function watchSnapshots(directory: string, onChange: () => void) {
     close() {
       stopped = true
       if (retry) clearTimeout(retry)
+      for (const publication of publications.values()) publication.cancel?.()
+      publications.clear()
       for (const path of watchers.keys()) disconnect(path)
-    },
-  }
-}
-
-export function createDesktopPorts(runtimeDirectory: string, databasePath?: string): DesktopPorts {
-  return {
-    now: () => Date.now(),
-    async readSnapshots() {
-      let names: string[]
-      try { names = await readdir(runtimeDirectory) }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
-        throw error
-      }
-      const files = await Promise.all(names.filter((name) => name.endsWith(".json")).map(async (name) => {
-        const path = join(runtimeDirectory, name)
-        try {
-          const [content, info] = await Promise.all([readFile(path, "utf8"), stat(path)])
-          return { content: JSON.parse(content) as unknown, modifiedAt: info.mtimeMs }
-        } catch { return undefined }
-      }))
-      const available = files.filter((file) => file !== undefined)
-      return databasePath ? applyStoredStates(databasePath, available) : available
-    },
-    async readBootID() { return (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim() },
-    async readProcess(pid) {
-      try { return parseProcessStat(await readFile(`/proc/${pid}/stat`, "utf8")) }
-      catch { return undefined }
-    },
-    async readTree() {
-      const result = await exec("i3-msg", ["-t", "get_tree"], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 })
-      return JSON.parse(result.stdout)
-    },
-    async findKittyWindows(pid) {
-      try {
-        const result = await exec("xdotool", ["search", "--pid", String(pid)], { timeout: 5_000 })
-        return result.stdout.trim().split(/\s+/).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0)
-      } catch (error) {
-        if ((error as { code?: unknown }).code === 1) return []
-        throw error
-      }
     },
   }
 }
@@ -210,20 +199,22 @@ export async function subscribe(
 
 export async function main(args = process.argv.slice(2)) {
   if (args.includes("--help") || args.includes("-h")) {
-    process.stdout.write("Usage: bun bin/polybar.ts [--once] [--runtime-dir DIRECTORY] [--db PATH]\nRead-only JSON slot projection. Default: update on snapshot, metadata, i3 and process-exit events.\n")
+    process.stdout.write("Usage: bun bin/polybar.ts [--once] [--runtime-dir DIRECTORY] [--db PATH] [--codex-db PATH]\nRead-only JSON slot projection for OpenCode and Codex. Default: update on snapshot, metadata, i3 and process-exit events.\n")
     return
   }
   let once = false
   let databasePath = defaultDatabasePath()
+  let codexDatabasePath: string | undefined
   let runtimeDirectory = process.env.XDG_RUNTIME_DIR ? join(process.env.XDG_RUNTIME_DIR, "opencode-session-tracker-v2") : undefined
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--once") once = true
     else if (args[index] === "--runtime-dir" && args[index + 1]) runtimeDirectory = args[++index]!
     else if (args[index] === "--db" && args[index + 1]) databasePath = args[++index]!
-    else throw new Error("Usage: bun bin/polybar.ts [--once] [--runtime-dir DIRECTORY] [--db PATH]")
+    else if (args[index] === "--codex-db" && args[index + 1]) codexDatabasePath = args[++index]!
+    else throw new Error("Usage: bun bin/polybar.ts [--once] [--runtime-dir DIRECTORY] [--db PATH] [--codex-db PATH]")
   }
   if (!runtimeDirectory) throw new Error("XDG_RUNTIME_DIR or --runtime-dir is required")
-  const ports = createDesktopPorts(runtimeDirectory, databasePath)
+  const ports = createDesktopPorts(runtimeDirectory, databasePath, codexDatabasePath)
   const query = () => queryDesktop(ports)
   const publish = (projection: SlotProjection) => { process.stdout.write(`${JSON.stringify(projection)}\n`) }
   if (once) { publish(await query()); return }

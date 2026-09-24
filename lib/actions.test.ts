@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
 import { writeFile } from "node:fs/promises"
-import { adjustPriority, cycleLifecycle, moveDirectory, remoteProjectID, resolveDestination, setPriority } from "./actions"
+import { adjustPriority, cycleLifecycle, moveDirectory, remoteProjectID, resolveDestination, setPriority, setPriorities } from "./actions"
 import { listRootSessions, listTrackedSessions } from "./catalog"
 import { METADATA_KEY, readState } from "./model"
 
@@ -72,6 +72,17 @@ test("organization preserves terminal state, priority, other metadata and conver
   expect(db.query("SELECT time_updated,time_archived FROM session WHERE id='ses_a'").get()).toEqual({ time_updated: 1234, time_archived: null })
   expect(db.query("SELECT data FROM message").get()).toEqual({ data: JSON.stringify({ role: "user", text: "unchanged" }) })
   db.close()
+})
+
+test("priority batch replay accepts already-committed ranks and rejects conflicts atomically", async () => {
+  const { path } = await fixture()
+  setPriorities(path, [{ sessionID: "ses_a", expectedPriority: 0, priority: 2 }, { sessionID: "ses_b", expectedPriority: 0, priority: 1 }])
+  setPriorities(path, [{ sessionID: "ses_a", expectedPriority: 0, priority: 2 }, { sessionID: "ses_b", expectedPriority: 0, priority: 1 }])
+  expect(metadata(path, "ses_a")[METADATA_KEY]).toMatchObject({ priority: 2, terminal: "open", future: "preserved" })
+  setPriority(path, "ses_b", 8)
+  expect(() => setPriorities(path, [{ sessionID: "ses_a", expectedPriority: 2, priority: 1 }, { sessionID: "ses_b", expectedPriority: 1, priority: 2 }])).toThrow("fuera de st")
+  expect(metadata(path, "ses_a")[METADATA_KEY].priority).toBe(2)
+  expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(8)
 })
 
 test("fork mutations discard inherited terminal, priority and private namespace fields", async () => {

@@ -1,9 +1,11 @@
 # Session tracker
 
-Versión **2.0.0**, plugin TUI para **OpenCode 1.18.32**. Esta versión del tracker
-no implica compatibilidad con el nuevo motor OpenCode 2.
-No requiere un daemon de tracking ni una segunda base de datos. Está conectado
-a los perfiles `op` y `gen` y al módulo `i3-d9` de Polybar.
+Session Tracker comparte listado, organización e integración de escritorio entre
+**OpenCode 1.18.32** y **Codex CLI**. OpenCode conserva su plugin TUI; Codex usa
+hooks y la API nativa de attachments. La integración Codex se distribuye como
+plugin **2.1.0**. Esto no implica compatibilidad con el nuevo motor OpenCode 2.
+No requiere un daemon permanente de tracking ni una segunda base de conversaciones.
+Está conectado a `op`, `gen`, `codex-tracked` y al módulo `i3-d9` de Polybar.
 
 El código vive en la raíz del repositorio `opencode-session-tracker`, integrado
 en dotfiles bajo `ai/opencode-plugins/session-tracker`. La implementación anterior,
@@ -17,11 +19,11 @@ al promover esta versión.
 
 | Eje | Valores | Autoridad |
 | --- | --- | --- |
-| Organización | `open`, `archived`, `stashed` | Acción explícita, persistida en `session.metadata` |
+| Organización | `open`, `archived`, `stashed` | Acción explícita en metadata OpenCode o attachments Codex |
 | Terminal | `open`, `closed` | Intención persistida de continuar la conversación |
 | Actividad | `working`, `stopped`, `asking` | Estado vivo de la conversación principal |
 
-Abrir una conversación principal en la TUI guarda `terminal=open`. Salir
+En OpenCode, abrir una conversación principal en la TUI guarda `terminal=open`. Salir
 deliberadamente con el comando global de OpenCode (`/exit`, `/quit`, `/q` o su
 atajo) espera a guardar `closed` antes de salir. `/tracker-close` hace lo mismo.
 `/archive` y `/stash` guardan también su organización antes de terminar el proceso.
@@ -56,7 +58,7 @@ Actividad:
 
 ## Persistencia y lectura
 
-La TUI guarda sus cambios mediante `api.client.session.update`. El selector `st`
+La TUI de OpenCode guarda sus cambios mediante `api.client.session.update`. El selector `st`
 usa transacciones sobre la misma DB nativa para organización y prioridad, incluso
 sin un servidor OpenCode abierto. Ambas vías conservan las otras propiedades de
 metadata:
@@ -101,6 +103,78 @@ un timeout no puede garantizar que el servidor no termine una escritura ya
 recibida. Los reintentos de lectura vuelven a comprobar la intención guardada
 antes de intentar marcar una conversación como abierta.
 
+### Codex: hooks, persistencia y cierre explícito
+
+Los hooks de `hooks/hooks.json` registran sólo conversaciones principales. Un
+subagente no se añade al listado ni modifica el estado de su principal. El
+adaptador comprueba el ID nativo, el origen de la conversación y las relaciones
+de creación; no supone que heredar `CODEX_THREAD_ID` convierta a un hijo en raíz.
+No guarda prompts, respuestas ni argumentos de herramientas en el tracker.
+
+La primera observación válida guarda `terminal=open`. **Codex puede diferir
+`SessionStart` hasta el primer envío**: una TUI nueva que todavía no ha recibido
+un prompt puede no tener snapshot ni intención de recuperación guardada. No hay
+sondeo para inventar esa presencia antes del primer hook.
+
+La actividad de Codex se aproxima mediante estos eventos:
+
+| Evento | Actividad observada |
+| --- | --- |
+| `SessionStart` normal | `stopped` |
+| `UserPromptSubmit`, herramientas, compactación | `working` |
+| `PermissionRequest` o herramienta `request_user_input` | `asking` |
+| `Stop`, `Interrupt` | `stopped` |
+| `PostCompact` | Restaura la actividad anterior a la compactación |
+
+No hay un hook dedicado que confirme todas las respuestas a permisos. Tras
+responder o rechazar uno, `asking` puede mantenerse hasta el siguiente evento
+de herramienta, parada o envío. Son observaciones de hooks, con menos precisión
+que los estados consultados directamente en OpenCode.
+
+Dentro de Codex, escribir como comandos de shell de la TUI:
+
+```text
+!archive
+!stash
+```
+
+Guardan, respectivamente, `archived` o `stashed` junto con `terminal=closed`, y
+después solicitan el cierre del proceso Codex comprobado mediante su identidad
+de proceso. Si la escritura falla, no lo cierran. El prefijo `!` ejecuta el
+comando local; no envía al modelo una petición de archivado. En OpenCode siguen
+siendo **`/archive` y `/stash`**, con su comportamiento anterior.
+
+`SessionEnd`, `/exit`, Ctrl+C, cerrar Kitty, un crash o un apagón **no bastan para
+marcar `closed` en Codex**: se retira la observación viva y se conserva la
+intención de recuperar. Los comandos `!archive`/`!stash` son la salida explícita
+que persiste el cierre en esta integración. `Tab` en `st` cambia organización
+sin terminar procesos. La organización del tracker tampoco cambia el archivado
+nativo de Codex.
+
+`codex-tracked` envuelve el ejecutable nativo para restaurar el modo de la
+terminal al terminar, incluido el cierre solicitado por esos comandos. Usa
+`--no-daemon` para las TUIs locales, de modo que los hooks puedan relacionarlas
+con Kitty. Los demás subcomandos se delegan al binario nativo. En los dotfiles,
+el alias `codex` apunta a este wrapper; no se sustituye el ejecutable instalado.
+`st` y `ws-restore` también usan el wrapper.
+
+Los estados se guardan en attachments bajo `ithril.session-tracker-v2`, dentro
+de la propia DB de Codex, mediante su API experimental. Cada escritura confirma
+la revisión nueva antes de retirar revisiones antiguas, conserva campos ajenos
+y evita heredar la intención de terminal de un fork. El cliente RPC temporal
+se usa sólo para metadata; no reanuda la conversación ni participa en aprobaciones.
+El lector respeta `CODEX_HOME`, `CODEX_SQLITE_HOME` y `sqlite_home` de la configuración.
+La implementación actual lee `state_5.sqlite`; un cambio de esquema o de API
+de Codex exige revisar el adaptador.
+
+Las prioridades se ordenan conjuntamente entre clientes. Un bloqueo y un pequeño
+archivo de intención en `$XDG_STATE_HOME/session-tracker/priority-intent.json`
+(por defecto `~/.local/state/session-tracker/`) permiten recuperar una escritura
+interrumpida entre sus almacenes nativos. Sólo contiene los cambios de prioridad,
+no conversaciones. Las lecturas proyectan el orden completo pendiente sin escribir;
+abrir `st` interactivo o cambiar prioridades completa la operación y elimina ese
+archivo. Cada prioridad final sigue guardada en el cliente correspondiente.
+
 ### Posición para recuperación manual
 
 La integración `system/session-restore` de dotfiles guarda el perfil y el último
@@ -113,7 +187,9 @@ compatibilidad de lectura con los snapshots anteriores.
 `ws-restore` recupera todas las raíces con `terminal=open`, incluidas `archived`
 y `stashed`, y omite las que siguen ejecutándose. La captura de posiciones escucha
 eventos; la restauración sólo se ejecuta manualmente. Su persistencia sigue en la
-DB nativa, sin otra base de datos para las conversaciones. Las ubicaciones de
+DB nativa de cada cliente, sin otra base de datos para las conversaciones. Codex
+conserva su directorio de configuración y la ubicación de su DB al recuperar;
+el launcher abre `codex-tracked resume ID` en el directorio original. Las ubicaciones de
 Telegram y ZapZap pertenecen a la integración del escritorio.
 
 `saveRecoveryInfoResult` distingue `changed`, `unchanged` y `untracked`: el
@@ -133,9 +209,10 @@ de la principal, y al reconectar OpenCode. No hay sondeos periódicos. Una
 observación idéntica a la publicada no vuelve a escribir el snapshot.
 
 ```text
-OpenCode: metadata + estado vivo → plugin TUI → snapshot descartable
-                                                  ↓
-                                     lector i3/X11 → JSON por slot
+OpenCode: metadata + estado vivo → plugin TUI ─┐
+Codex: attachments + eventos     → hooks ─────┴→ snapshots descartables
+                                                    ↓
+                                       lector i3/X11 → JSON por slot
 ```
 
 El lector:
@@ -145,11 +222,14 @@ El lector:
 - Recalcula estados y ubicación al cambiar el snapshot o la distribución de
   ventanas/workspaces, sin retardo artificial. Si llegan eventos durante una
   consulta, los agrupa en una única consulta posterior.
+- Si el sistema sólo notifica la creación del temporal de una publicación atómica,
+  sigue ese archivo brevemente hasta el rename y vuelve a consultar. No retrasa
+  la primera actualización ni deja un sondeo funcionando en reposo.
 - Mantiene una suscripción `i3-msg -m -t subscribe` y la reconecta si se interrumpe.
 - Vigila la creación y sustitución del directorio de snapshots, incluso si todavía
   no existe al arrancar Polybar.
 - Valida boot ID, PID y tiempo de inicio. Usa `pidfd` de Linux para recibir la salida
-  de los procesos, incluyendo un crash de OpenCode que deje Kitty abierto. Un
+  de los procesos, incluyendo un crash de cualquiera de los clientes que deje Kitty abierto. Un
   auxiliar Python por lector espera esos eventos del kernel sin consultar procesos
   periódicamente; muere con el lector y no requiere un servicio del sistema.
 - Una conversación sin cambios no caduca por tiempo. La ausencia de eventos no
@@ -157,7 +237,7 @@ El lector:
 - Resuelve ventanas X11 con `xdotool search --pid KITTY_PID` y su ubicación
   actual en `i3 get_tree`; no confunde el ID interno de kitty ni `node.pid`.
 - Obtiene el slot con `((workspace - 1) % 10) + 1` y agrega **conversaciones
-  principales distintas** con prioridad `asking > working > stopped`.
+  principales distintas de ambos clientes** con prioridad `asking > working > stopped`.
 - Sólo muestra conversaciones con organización y terminal `open`.
 - Relee esos dos estados de la DB nativa para las sesiones con snapshot. Los
   cambios de `st` publican únicamente una señal `catalog.changed` en el runtime;
@@ -173,6 +253,11 @@ la vista; el hook de hibernación existente también relanza Polybar al volver.
 Sólo se programan reintentos después de un error real, con espera entre intentos;
 en reposo no hay consultas ni repintados periódicos.
 
+El mismo slot puede contener conversaciones OpenCode y Codex: se aplica una sola
+regla de colores a todas. Los IDs se identifican por cliente para evitar unir
+conversaciones de distinto origen. Un catálogo Codex ausente no impide utilizar
+OpenCode; una fuente incompatible se señala como degradada sin borrar la otra.
+
 ## Instalación y pruebas
 
 ```sh
@@ -181,6 +266,33 @@ bun install --frozen-lockfile
 bun test
 bun run typecheck
 ```
+
+### Activar Codex
+
+El marketplace personal ya apunta a `./plugins/session-tracker`. El siguiente
+script valida ese origen y prepara enlaces al repositorio existente:
+
+```sh
+python3 scripts/install-codex.py --dry-run
+python3 scripts/install-codex.py
+codex plugin add session-tracker@personal
+```
+
+Crea `~/.local/bin/archive`, `stash` y `codex-tracked`, y el enlace de origen
+`~/plugins/session-tracker`. Codex resuelve `./plugins/session-tracker` del
+marketplace personal desde HOME, aunque el manifiesto del marketplace viva en
+`~/.agents/plugins/marketplace.json`. Es idempotente y rechaza archivos o
+enlaces ajenos antes de instalar nada; no edita el marketplace, no reemplaza el
+binario Codex ni modifica bases de datos o servicios.
+
+Abrir una nueva TUI y revisar **`/hooks`** para habilitar/confiar los hooks del
+plugin. Instalarlo no equivale a autorizar sus hooks. Si ya había una shell con
+el alias anterior, `source ~/.bash_aliases` recoge el wrapper de los dotfiles.
+Tras cambiar una copia fuente, Codex puede necesitar reinstalación del plugin
+para renovar su caché; probarlo desde una TUI nueva. Una conversación ya abierta
+no se reinicia ni recibe automáticamente hooks que no tenía cargados.
+
+### Activar OpenCode
 
 Los perfiles configurados lo cargan desde `tui.json`. Para añadirlo a otro perfil,
 incluir esta entrada en el array `plugin`, conservando las entradas existentes:
@@ -222,7 +334,9 @@ st --all                    # todos los proyectos
 st --project ~/projects/foo
 st --restore                # terminal=open, incluso tras un cierre abrupto
 st --list --all             # tabla sin selector
-st --json --all             # salida estructurada
+st --json --all             # salida estructurada de ambos clientes
+st --db /ruta/opencode.db --list  # sólo esa base OpenCode
+st --db /ruta/opencode.db --codex-db /ruta/state_5.sqlite --list
 ```
 
 Sin `--all`, incluye el directorio elegido y todos sus subdirectorios, también
@@ -231,10 +345,10 @@ Conserva el historial de subdirectorios eliminados y no incluye carpetas
 hermanas sólo por compartir el prefijo del nombre.
 
 Muestra actividad viva, intención de terminal, organización, última actividad,
-título y ruta de proyecto. Ordena `open`, `archived`, `stash` (guardado como
+título, ruta de proyecto y **cliente como última columna**. Ordena `open`, `archived`, `stash` (guardado como
 `stashed`), y dentro de cada grupo por la fecha
-de actualización de OpenCode. Incluye todas las conversaciones principales de la
-DB nativa, aunque aún no hayan pasado por el tracker. En estas, terminal `—`
+de actualización del cliente. Incluye todas las conversaciones principales de
+ambas DB nativas, aunque aún no hayan pasado por el tracker. En estas, terminal `—`
 indica que no hay intención guardada; no se inventa un cierre.
 En actividad, `—` significa que no hay una observación viva válida; una terminal
 guardada como `open` no se presenta como `working` por ello. `--restore` sólo
@@ -252,12 +366,13 @@ La fecha usa el mismo formato local del selector original. La carga inicial sól
 lee el catálogo; las fechas exactas se calculan para las filas visibles en un
 proceso auxiliar, sin bloquear el teclado ni recorrer todo el historial al abrir.
 `--list` y `--json` calculan las fechas de todas las filas solicitadas, por lo que
-un listado global puede tardar más. No hay caché persistente de fechas.
+un listado global puede tardar más. En Codex se utiliza la fecha nativa de
+recencia/actualización; no se recorren sus transcripciones. No hay caché persistente de fechas.
 
 Teclas:
 
 - Flechas o `j/k`, `g/G`: navegar.
-- `/`: buscar palabras en cualquier orden entre título, ruta e ID, sin distinguir
+- `/`: buscar palabras en cualquier orden entre título, ruta, ID y cliente, sin distinguir
   acentos. `Enter` termina la edición conservando coincidencias para navegar y usar
   atajos; otro `Enter` abre. `Esc` limpia la búsqueda y vuelve al principio.
 - `a`: alternar todos/directorio actual; `r`: refrescar, incluyendo las fechas.
@@ -270,14 +385,15 @@ Teclas:
   proceso vivo. `Alt+j/k` o `Alt+↓/↑` mueve la seleccionada un puesto, resolviendo
   empates; `p` o `Esc` vuelve al listado. La prioridad queda en metadata nativa.
 - `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación.
-- `o`: trasladar la asociación nativa al directorio actual y abrir allí. El
+- `o`: en OpenCode, trasladar la asociación nativa al directorio actual y abrir allí. El
   destino debe ser un proyecto ya registrado en OpenCode. Si la conversación
   tiene un proceso vivo detectado, debe cerrarse antes de trasladarla. Se guarda
   una copia privada de su fila original junto a la DB, en `session-move-backups/`;
-  los mensajes y herramientas conservan sus IDs y contenido.
+  los mensajes y herramientas conservan sus IDs y contenido. En Codex muestra
+  que el traslado no está soportado y permite continuar en el selector.
 
 El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil
-personal. Los colores de organización son verde para `open`, tenue para
+personal o `codex-tracked resume ID`, según la conversación. Los colores de organización son verde para `open`, tenue para
 `archived` y azul para `stash`. La ruta abrevia HOME como `~` y destaca el
 directorio actual. Los separadores y contadores muestran grupos, resultados y
 filas fuera de pantalla. No se muestra columna de slot.
@@ -293,6 +409,12 @@ hechos en la DB por herramientas externas al tracker. No sondea por tiempo ni
 consulta SQLite por cada token escrito por OpenCode. Con salida redirigida o
 sin TTY usa automáticamente la tabla, sin intentar abrir una sesión.
 
+`--codex-db` sirve para consultar o diagnosticar una base alternativa. Si difiere
+de la que usaría Codex con el entorno actual, `st` rechaza abrirla para no reanudar
+otra conversación por error. Para trabajar con ese almacén, configurar también
+`CODEX_SQLITE_HOME` para Codex y el tracker; los enlaces equivalentes a la misma
+DB se aceptan. `--db` explícito aísla OpenCode salvo que se añada `--codex-db`.
+
 `--list` y `--json` son de sólo lectura. También siguen disponibles
 `/tracker-open`, `/stash` y `/archive` dentro de OpenCode; los dos últimos también
 terminan el proceso tras guardar organización y cierre de terminal. No hay
@@ -301,8 +423,8 @@ abierta, ejecutar `source ~/.bash_aliases`.
 
 ### Salto de i3 con `Mod+p`
 
-`system/i3/oc-jump-next.sh` usa `bin/jump.ts`, la DB nativa y los snapshots del tracker.
-Excluye la ventana enfocada y exige proceso OpenCode, Kitty y ventana X11 vivos.
+`system/i3/oc-jump-next.sh` usa `bin/jump.ts`, ambas DB nativas y los snapshots del tracker.
+Excluye la conversación enfocada y exige proceso del cliente, Kitty y ventana X11 vivos.
 Conserva la regla antigua confirmada: `asking → stopped → working → desconocido`,
 prioridad descendente dentro de cada grupo; entre paradas empatadas, actualización
 más antigua y finalmente ID. No excluye por organización ni intención de terminal.

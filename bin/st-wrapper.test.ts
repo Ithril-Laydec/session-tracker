@@ -149,6 +149,23 @@ describe("st shell handoff", () => {
     expect(output.launch.slice(1)).toEqual(["personal", join(import.meta.dir, "../../../../ai/opencode-personal"), "--session", "ses_123"])
   })
 
+  test("Codex handoff resumes the native ID in Codex while preserving its directory", async () => {
+    const f = await fixture()
+    const id = "019f0000-1111-7222-8333-123456789abc"
+    const output = await f.result(f.spawn(`${id}\0${f.project}\0codex\0`, [], { SESSION_TRACKER_CODEX_LAUNCHER: f.launcher }))
+    expect(output.exitCode).toBe(0)
+    expect(output.launch).toEqual([f.project, "gentle-ai", "/old/profile", "--no-daemon", "resume", id])
+    expect(output.leftovers).toEqual([])
+  })
+
+  test("qualified OpenCode handoff retains the original personal launcher behavior", async () => {
+    const f = await fixture()
+    const output = await f.result(f.spawn(`ses_123\0${f.project}\0opencode\0`))
+    expect(output.exitCode).toBe(0)
+    expect(output.launch.slice(-2)).toEqual(["--session", "ses_123"])
+    expect(output.launch[1]).toBe("personal")
+  })
+
   test("falls back to opencode with the explicit personal configuration", async () => {
     const f = await fixture()
     await isolatedPath(f.bin)

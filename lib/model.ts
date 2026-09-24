@@ -1,3 +1,5 @@
+import type { Client } from "./client"
+
 export const METADATA_KEY = "ithril.session-tracker-v2"
 export type Lifecycle = "open" | "archived" | "stashed"
 export type Activity = "working" | "stopped" | "asking"
@@ -29,6 +31,7 @@ export interface SessionSource {
   live(): Promise<LiveSnapshot>
 }
 export interface Observation {
+  client?: Client
   sessionID: string
   directory: string
   title: string

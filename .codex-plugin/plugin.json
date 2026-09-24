@@ -1,0 +1,17 @@
+{
+  "name": "session-tracker",
+  "version": "2.1.0+codex.20260924073024",
+  "description": "Track root Codex conversations alongside OpenCode in st and Polybar using lifecycle hooks.",
+  "author": {
+    "name": "Ithril-Laydec"
+  },
+  "interface": {
+    "displayName": "Session Tracker",
+    "shortDescription": "Shared session list and desktop status.",
+    "longDescription": "Tracks the principal conversation through hooks. Stores organization and recovery intent in the native Codex database. Use !archive and !stash for explicit closure.",
+    "developerName": "Ithril-Laydec",
+    "category": "Productivity",
+    "capabilities": [],
+    "defaultPrompt": "Explain how to use st, !archive and !stash with Session Tracker."
+  }
+}

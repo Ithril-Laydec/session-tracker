@@ -75,6 +75,43 @@ test("listing reads durable states and latest live root activity without databas
   expect(await readFile(databasePath)).toEqual(before)
 })
 
+test("combined catalog joins activity by client and native ID, excluding foreign Codex databases and subagents", async () => {
+  const databasePath = await fixture()
+  const codexDatabasePath = join(databasePath, "..", "state_5.sqlite")
+  const db = new Database(codexDatabasePath)
+  db.exec("CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,title TEXT,source TEXT,archived INTEGER,updated_at INTEGER)")
+  db.query("INSERT INTO threads VALUES(?,?,?,?,0,3)").run("ses_open", "/project", "Codex conversation", "cli")
+  db.query("INSERT INTO threads VALUES(?,?,?,?,0,4)").run("child", "/project", "Codex subagent", JSON.stringify({ subagent: { thread_spawn: {} } }))
+  db.close()
+  const before = await readFile(codexDatabasePath)
+  const codex = snapshot("ses_open", 102)
+  codex.observation.client = "codex"
+  codex.observation.activity = "asking"
+  codex.codexDatabasePath = codexDatabasePath
+  const foreign = snapshot("ses_open", 103)
+  foreign.observation = { ...foreign.observation, client: "codex", activity: "stopped", observedAt: 100 }
+  foreign.codexDatabasePath = "/other/state_5.sqlite"
+  const { ports } = desktop([snapshot(), codex, foreign])
+  const rows = await loadListing({ databasePath, codexDatabasePath, ports })
+  expect(rows).toHaveLength(5)
+  expect(rows.find((row) => row.client === "codex")).toMatchObject({ sessionID: "ses_open", title: "Codex conversation", activity: "asking", slot: 4, terminal: null })
+  expect(rows.find((row) => row.client === "opencode" && row.sessionID === "ses_open")).toMatchObject({ activity: "working", slot: 2 })
+  expect(filterListing(rows, { search: "codex" })).toHaveLength(1)
+  expect(await readFile(codexDatabasePath)).toEqual(before)
+})
+
+test("an absent or incompatible secondary catalog does not hide OpenCode history", async () => {
+  const databasePath = await fixture()
+  const codexDatabasePath = join(databasePath, "..", "invalid-codex.sqlite")
+  const missing = await loadListing({ databasePath, codexDatabasePath })
+  expect(missing).toHaveLength(4)
+  const db = new Database(codexDatabasePath); db.exec("CREATE TABLE unrelated(value TEXT)"); db.close()
+  const errors: string[] = []
+  const rows = await loadListing({ databasePath, codexDatabasePath, onSourceError: (client) => { errors.push(client) } })
+  expect(rows).toHaveLength(4)
+  expect(errors).toEqual(["codex"])
+})
+
 test("listing includes native roots before registration and restores only their own recorded open terminals", async () => {
   const databasePath = await fixture()
   const database = new Database(databasePath)
