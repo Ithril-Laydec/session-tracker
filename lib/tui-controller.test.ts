@@ -35,6 +35,51 @@ function harness() {
 }
 
 describe("TUI root selection and serial observation", () => {
+  test("confirmed interaction reopens only the selected root", async () => {
+    const { controller, calls } = harness()
+    await controller.select({ id: "root" })
+    const before = calls.length
+    await controller.interact("child")
+    expect(calls).toHaveLength(before)
+    await controller.interact("root")
+    expect(calls.slice(before)).toEqual(["lifecycle:root:open", "observe:root"])
+  })
+
+  test.each(["archived", "stashed"] as const)("a %s close wins over queued and late interaction", async (lifecycle) => {
+    const { tracker, controller, calls } = harness()
+    await controller.select({ id: "root" })
+    const read = deferred<Observation>()
+    const started = deferred<void>()
+    tracker.observe = async () => { started.resolve(); return read.promise }
+    const refresh = controller.refresh()
+    await started.promise
+    const interaction = controller.interact("root")
+    const close = controller.close(lifecycle)
+    read.resolve(observation("root"))
+    await Promise.all([refresh, interaction, close])
+    await controller.interact("root")
+    expect(calls.filter((call) => call.startsWith("lifecycle:"))).toEqual([])
+    expect(calls.at(-1)).toBe(`close:root:${lifecycle}`)
+  })
+
+  test("an interaction queued before navigation cannot reactivate the old root", async () => {
+    const { tracker, controller, calls } = harness()
+    await controller.select({ id: "a" })
+    const read = deferred<Observation>()
+    const started = deferred<void>()
+    tracker.observe = async (id) => {
+      if (id === "a") { started.resolve(); return read.promise }
+      return observation(id)
+    }
+    const refresh = controller.refresh()
+    await started.promise
+    const interaction = controller.interact("a")
+    const selection = controller.select({ id: "b" })
+    read.resolve(observation("a"))
+    await Promise.all([refresh, interaction, selection])
+    expect(calls.filter((call) => call.startsWith("lifecycle:"))).toEqual([])
+  })
+
   test("direct navigation to a nested child resolves its actual root without writing child state", async () => {
     const { controller, calls } = harness()
     const session = (id: string, parentID?: string) => ({ id, parentID, directory: "/p", title: id })

@@ -83,15 +83,16 @@ describe("st table", () => {
     const output = formatListing([row("one", { lifecycle: "stashed", terminal: "open", title: "Retained after outage", slot: 2, slots: [2] })])
     expect(output.split("\n")[0]!.trim().split(/\s+/).slice(0, 3)).toEqual(["A", "T", "STATE"])
     expect(output).toContain("stash")
-    expect(output.split("\n")[1]).toMatch(/^—\s+●\s+stash/)
+    expect(output.split("\n")[1]).toMatch(/^  ●\s+stash/)
     expect(output).not.toContain("■")
     expect(output).not.toContain("SLOT")
     for (const [activity, terminal, activityIcon, terminalIcon] of [
       ["working", "open", "▶", "●"], ["stopped", "closed", "■", "○"],
-      ["asking", "open", "?", "●"], [null, null, "—", "—"],
+      ["asking", "open", "?", "●"], [null, null, "", ""],
     ] as const) {
       const line = formatListing([row("icons", { lifecycle: "stashed", activity, terminal })]).split("\n")[1]!
-      expect(line.trim().split(/\s+/).slice(0, 3)).toEqual([activityIcon, terminalIcon, "stash"])
+      expect(line.slice(0, 4)).toBe(`${activityIcon || " "} ${terminalIcon || " "} `)
+      expect(line.slice(4).trimStart().split(/\s+/)[0]).toBe("stash")
     }
   })
 
@@ -259,7 +260,8 @@ describe("st interaction", () => {
       expect(app.last).not.toContain("null")
       expect(app.last).not.toContain("closed")
       expect(app.last).not.toContain("stopped")
-      expect(selected).toMatch(/^> —\s+—\s+open/)
+      expect(selected.slice(2, 6)).toBe("    ")
+      expect(selected).toMatch(/^> \s+open/)
       expect(selected).not.toContain("■")
       expect(selected).not.toContain("○")
       app.keys.send("enter")

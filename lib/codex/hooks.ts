@@ -6,7 +6,7 @@ import { createSnapshotPublisher } from "../snapshot"
 import { getCodexRootSession, resolveCodexHookThread } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
-import { parseCodexHook, reduceHookActivity } from "./hook-state"
+import { isQuestionTool, parseCodexHook, reduceHookActivity } from "./hook-state"
 import { clearRuntime, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
   runtimePaths, writeRuntime, type CodexBinding, type CodexRuntime } from "./runtime"
 
@@ -14,15 +14,16 @@ export interface CodexHookPorts {
   binding(): Promise<CodexBinding | undefined>
   root(database: string, sessionID: string): RootCatalogRow | undefined
   resolve(database: string, sessionID: string, transcript?: string): string | undefined
-  open(database: string, home: string, sessionID: string): Promise<StoredTrackerState>
+  open(database: string, home: string, sessionID: string, interaction: boolean): Promise<StoredTrackerState>
   now(): number
 }
 const defaultPorts: CodexHookPorts = {
   binding: findCodexBinding,
   root: getCodexRootSession,
   resolve: resolveCodexHookThread,
-  open: (databasePath, home, sessionID) => updateCodexState({
-    databasePath, codexHome: home, sessionID, update: (state) => ({ ...state, terminal: "open" }),
+  open: (databasePath, home, sessionID, interaction) => updateCodexState({
+    databasePath, codexHome: home, sessionID,
+    update: () => ({ terminal: "open", ...(interaction ? { lifecycle: "open" } : {}) }),
   }),
   now: Date.now,
 }
@@ -70,9 +71,16 @@ export async function handleCodexHook(input: unknown, options: {
     // an untracked TUI; interruption never starts a durable metadata transaction.
     if (hook.hook_event_name === "Interrupt" && !same?.opened) return
     const home = codexHome(env)
+    // Opening or inspecting a conversation only establishes terminal presence.
+    // Only explicit input reactivates organization, including after Tab in st.
+    // Ordinary tools and automatic compaction are background work, not new input.
+    const interaction = hook.hook_event_name === "UserPromptSubmit"
+      || (hook.hook_event_name === "PreCompact" && hook.trigger === "manual")
+      || (hook.hook_event_name === "PostToolUse" && isQuestionTool(hook.tool_name)
+        && (!same?.turnID || !hook.turn_id || same.turnID === hook.turn_id))
     let state = root
-    if (!same?.opened || starting) {
-      const stored = await ports.open(database, home, hook.session_id)
+    if (!same?.opened || starting || (interaction && (root.lifecycle !== "open" || root.terminal !== "open"))) {
+      const stored = await ports.open(database, home, hook.session_id, interaction)
       state = { ...root, ...stored, priority: stored.priority ?? root.priority, terminal: stored.terminal ?? root.terminal }
     }
     const activity = reduceHookActivity(same, hook)

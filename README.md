@@ -19,7 +19,7 @@ al promover esta versión.
 
 | Eje | Valores | Autoridad |
 | --- | --- | --- |
-| Organización | `open`, `archived`, `stashed` | Acción explícita en metadata OpenCode o attachments Codex |
+| Organización | `open`, `archived`, `stashed` | Acción explícita o nueva interacción, en la DB nativa del cliente |
 | Terminal | `open`, `closed` | Intención persistida de continuar la conversación |
 | Actividad | `working`, `stopped`, `asking` | Estado vivo de la conversación principal |
 
@@ -56,6 +56,20 @@ Actividad:
 - Un error de consulta produce `activity=null` y una marca de degradación en la
   vista. Es falta de información, no otro estado de la conversación ni `stopped`.
 
+Enviar un nuevo mensaje a una conversación principal la devuelve a `open`, tanto
+desde `archived` como desde `stashed`. Se guarda en la DB nativa y conserva su
+prioridad, posición de recuperación y demás metadata. También funciona si se ha
+cambiado la organización desde `st` mientras la conversación seguía abierta.
+Abrir o consultar el historial conserva la organización; los mensajes internos,
+la actividad de fondo y los subagentes tampoco la reactivan. Un cierre explícito
+prevalece frente a interacciones pendientes de procesar en esa TUI.
+
+En OpenCode, `server.ts` detecta el envío mediante `chat.message` y comunica sólo
+el ID a la TUI usando la API pública de comandos. La TUI aplica la reactivación
+a su conversación principal y serializa la escritura con los comandos de cierre.
+También reconoce respuestas a preguntas y permisos. Así no confunde los mensajes
+internos de compactación con una interacción del usuario.
+
 ## Persistencia y lectura
 
 La TUI de OpenCode guarda sus cambios mediante `api.client.session.update`. El selector `st`
@@ -83,7 +97,7 @@ metadata:
 metadata. Se rechazan esquemas desconocidos en vez de sobrescribirlos. `priority`
 es opcional y vale cero por defecto. `terminal` puede estar ausente cuando `st`
 organiza una conversación que todavía no ha abierto el plugin; eso se muestra
-como `—`, sin inventar un cierre. El ciclo de organización no toca ese campo.
+como una celda vacía, sin inventar un cierre. El ciclo de organización no toca ese campo.
 Las consultas y publicaciones no escriben metadata. Los cambios de `st` en
 organización y prioridad tampoco alteran la fecha de actividad; ésta se obtiene
 de mensajes y herramientas de la conversación principal.
@@ -115,6 +129,13 @@ La primera observación válida guarda `terminal=open`. **Codex puede diferir
 `SessionStart` hasta el primer envío**: una TUI nueva que todavía no ha recibido
 un prompt puede no tener snapshot ni intención de recuperación guardada. No hay
 sondeo para inventar esa presencia antes del primer hook.
+
+`UserPromptSubmit` reactiva la organización a `open`. También lo hacen la respuesta
+a `request_user_input` y una compactación solicitada manualmente. Un evento de
+herramienta normal, una compactación automática o `SessionStart` por sí solo
+conservan la organización anterior. Si ya estaba abierta, no se añade una escritura
+de metadata por cada mensaje. Codex no ofrece un hook específico de respuesta a
+aprobaciones; el siguiente envío sí garantiza la reactivación.
 
 La actividad de Codex se aproxima mediante estos eventos:
 
@@ -309,8 +330,9 @@ no se reinicia ni recibe automáticamente hooks que no tenía cargados.
 
 ### Activar OpenCode
 
-Los perfiles configurados lo cargan desde `tui.json`. Para añadirlo a otro perfil,
-incluir esta entrada en el array `plugin`, conservando las entradas existentes:
+Los perfiles configurados cargan la TUI desde `tui.json` y el detector de envíos
+desde `opencode.json`. Para añadirlo a otro perfil, conservar las entradas
+existentes y añadir en `tui.json`:
 
 ```json
 {
@@ -319,6 +341,19 @@ incluir esta entrada en el array `plugin`, conservando las entradas existentes:
   ]
 }
 ```
+
+Y en el array `plugin` de `opencode.json`:
+
+```json
+{
+  "plugin": [
+    "file:///home/ithril/.dotfiles/ai/opencode-plugins/session-tracker/server.ts"
+  ]
+}
+```
+
+El componente de servidor sólo comunica el ID del envío a la TUI; no lee ni
+escribe estados, y un fallo de comunicación no impide enviar el mensaje.
 
 En una conversación de prueba, comprobar `/tracker-open` y, en aperturas
 separadas, `/archive` y `/stash`, que guardan y salen. `/tracker-close` sólo cierra
@@ -363,14 +398,14 @@ Muestra actividad viva, intención de terminal, organización, última actividad
 título, ruta de proyecto y **cliente como última columna**. Ordena `open`, `archived`, `stash` (guardado como
 `stashed`), y dentro de cada grupo por la fecha
 de actualización del cliente. Incluye todas las conversaciones principales de
-ambas DB nativas, aunque aún no hayan pasado por el tracker. En estas, terminal `—`
+ambas DB nativas, aunque aún no hayan pasado por el tracker. En estas, terminal vacía
 indica que no hay intención guardada; no se inventa un cierre.
-En actividad, `—` significa que no hay una observación viva válida; una terminal
+En actividad, una celda vacía significa que no hay una observación viva válida; una terminal
 guardada como `open` no se presenta como `working` por ello. `--restore` sólo
 selecciona intenciones `open` guardadas por el tracker. Los subagentes quedan fuera.
 Actividad y terminal ocupan un carácter cada una: `▶` trabajando, `■` parada,
-`?` pregunta o aprobación pendiente; `●` terminal abierta y `○` cerrada. `—`
-indica estado desconocido. Se conservan los colores de actividad y los nombres
+`?` pregunta o aprobación pendiente; `●` terminal abierta y `○` cerrada. Las celdas
+sin información quedan vacías. Se conservan los colores de actividad y los nombres
 de organización. En `--list`, las cabeceras de los iconos son `A` y `T`.
 Cada conversación ocupa siempre una línea y las columnas se ajustan al cambiar
 el ancho de la terminal. Actividad, organización y terminal se centran en sus

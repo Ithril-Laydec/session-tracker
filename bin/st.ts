@@ -45,8 +45,8 @@ Teclas: ↑/↓ o j/k · g/G primero/último · / buscar palabras · Esc limpiar
 
 Organización: open → archived → stash → open. Terminal: ● abierta / ○ cerrada.
 Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
-En los listados, A es actividad y T es terminal; — indica estado desconocido.
-Incluye el historial nativo; terminal — indica que no hay intención de terminal guardada.
+En los listados, A es actividad y T es terminal; una celda vacía indica estado desconocido.
+Incluye el historial nativo; terminal vacía indica que no hay intención de terminal guardada.
 Tab y prioridades guardan los estados en el adaptador de cada cliente.
 La columna CLIENT identifica el cliente que se abrirá. Trasladar con o sólo está disponible en OpenCode.
 Los listados --list/--json son de sólo lectura.

@@ -19,18 +19,86 @@ async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "codex-hook-test-")); dirs.push(directory)
   const env = { XDG_RUNTIME_DIR: directory, CODEX_HOME: join(directory, "home") }
   const calls: string[] = []
+  let stored = { ...row }
   const ports: CodexHookPorts = {
     binding: async () => binding,
-    root: (_db, id) => id === "root" ? row : undefined,
+    root: (_db, id) => id === "root" ? stored : undefined,
     resolve: (_db, id, transcript) => id === "root" && transcript === "/root.jsonl" ? id : undefined,
-    open: async (_db, _home, id) => { calls.push(id); return { schemaVersion: 1, sessionID: id, lifecycle: "open", terminal: "open" } },
+    open: async (_db, _home, id, interaction) => {
+      calls.push(id)
+      stored = { ...stored, schemaVersion: 1, terminal: "open", ...(interaction ? { lifecycle: "open" } : {}) }
+      return { schemaVersion: 1, sessionID: id, lifecycle: stored.lifecycle, terminal: "open", priority: stored.priority }
+    },
     now: () => 100,
   }
   const hook = (event: string, extras = {}) => handleCodexHook({ session_id: "root", cwd: "/work", transcript_path: "/root.jsonl", hook_event_name: event, ...extras }, { env, ports })
   const paths = runtimePaths(runtimeDirectory(env), binding)
   const snapshot = async () => JSON.parse(await readFile(paths.snapshot, "utf8"))
-  return { env, calls, ports, hook, paths, snapshot }
+  return { env, calls, ports, hook, paths, snapshot, get stored() { return stored },
+    organize: (lifecycle: RootCatalogRow["lifecycle"]) => { stored = { ...stored, lifecycle } } }
 }
+test("a user prompt reopens archived or stashed roots, including organization changed while the TUI is open", async () => {
+  for (const lifecycle of ["archived", "stashed"] as const) {
+    const s = await setup()
+    s.organize(lifecycle)
+    await s.hook("SessionStart", { source: "resume" })
+    expect(s.stored.lifecycle).toBe(lifecycle)
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    expect(s.stored.lifecycle).toBe("open")
+    expect((await s.snapshot()).observation).toMatchObject({ lifecycle: "open", terminal: "open", activity: "working" })
+    s.organize(lifecycle)
+    await s.hook("PostToolUse", { turn_id: "one" })
+    await s.hook("Stop", { turn_id: "one" })
+    expect(s.stored.lifecycle).toBe(lifecycle)
+    await s.hook("UserPromptSubmit", { turn_id: "two" })
+    expect(s.stored.lifecycle).toBe("open")
+    const writes = s.calls.length
+    await s.hook("UserPromptSubmit", { turn_id: "three" })
+    expect(s.calls).toHaveLength(writes)
+  }
+})
+test("a child's prompt and a queued prompt after an explicit close cannot reopen the root", async () => {
+  const s = await setup()
+  s.organize("archived")
+  await s.hook("SessionStart")
+  await s.hook("UserPromptSubmit", { agent_id: "child" })
+  await s.hook("UserPromptSubmit", { transcript_path: "/child.jsonl" })
+  expect(s.stored.lifecycle).toBe("archived")
+  await writeRuntime(s.paths.state, { schemaVersion: 1, sessionID: "root", binding, activity: "stopped", opened: true, closedExplicitly: true })
+  await s.hook("UserPromptSubmit")
+  expect(s.stored.lifecycle).toBe("archived")
+  expect(s.calls).toHaveLength(1)
+})
+test("failed reactivation keeps the archived observation and retries on the next prompt", async () => {
+  const s = await setup()
+  s.organize("archived")
+  await s.hook("SessionStart")
+  const open = s.ports.open
+  s.ports.open = async () => { throw new Error("disk full") }
+  await expect(s.hook("UserPromptSubmit")).rejects.toThrow("disk full")
+  expect(s.stored.lifecycle).toBe("archived")
+  expect((await s.snapshot()).observation.lifecycle).toBe("archived")
+  s.ports.open = open
+  await s.hook("UserPromptSubmit")
+  expect(s.stored.lifecycle).toBe("open")
+})
+test("question replies and manual compaction reactivate, but background tools and automatic compaction do not", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await s.hook("PreToolUse", { turn_id: "one", tool_name: "request_user_input" })
+  s.organize("stashed")
+  await s.hook("PostToolUse", { turn_id: "one", tool_name: "Bash" })
+  await s.hook("PostToolUse", { turn_id: "older", tool_name: "request_user_input" })
+  expect(s.stored.lifecycle).toBe("stashed")
+  await s.hook("PostToolUse", { turn_id: "one", tool_name: "request_user_input" })
+  expect(s.stored.lifecycle).toBe("open")
+  s.organize("archived")
+  await s.hook("PreCompact", { turn_id: "one", trigger: "auto" })
+  await s.hook("PostCompact", { turn_id: "one", trigger: "auto" })
+  expect(s.stored.lifecycle).toBe("archived")
+  await s.hook("PreCompact", { turn_id: "manual", trigger: "manual" })
+  expect(s.stored.lifecycle).toBe("open")
+})
 test("a root binds the TUI and opens durable intent once, then publishes events", async () => {
   const s = await setup()
   await s.hook("SessionStart", { source: "resume" })

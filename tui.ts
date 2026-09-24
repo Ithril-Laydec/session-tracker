@@ -6,6 +6,7 @@ import { createSnapshotPublisher } from "./lib/snapshot"
 import { watchRoute } from "./lib/reactive-route.ts"
 import { createTuiController, installTrackedExit, resolveRootSession, type PublisherPort, type TrackerPort } from "./lib/tui-controller"
 import { readState, type Observation, type SessionSource } from "./lib/model"
+import { interactionSession } from "./lib/interaction-command"
 
 export interface TuiDependencies {
   source?: SessionSource
@@ -62,6 +63,7 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
   let lastRouteID: string | undefined
   let resolving = false
   let selectionInvalidated = false
+  let pendingInteraction: { sessionID: string; routeID: string | undefined } | undefined
 
   function routeID(): string | undefined {
     const route = api.route.current
@@ -74,6 +76,9 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
     if (id === lastRouteID && !force) return
     const changed = id !== lastRouteID
     if (changed) stopRetry()
+    if (changed && pendingInteraction && id !== pendingInteraction.sessionID && id !== pendingInteraction.routeID) {
+      pendingInteraction = undefined
+    }
     lastRouteID = id
     resolving = true
     selectionInvalidated = false
@@ -88,7 +93,10 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
       }) : undefined
       if (disposed || version !== routeVersion || routeID() !== id) return
       await controller.select(session)
-      if (!disposed && version === routeVersion && routeID() === id) return version
+      if (!disposed && version === routeVersion && routeID() === id) {
+        await flushInteraction()
+        return version
+      }
     } catch (error) {
       if (disposed || version !== routeVersion) return
       // Reconnection can invalidate the session cache without changing the route.
@@ -159,13 +167,37 @@ export async function startSessionTracker(api: TuiPluginApi, dependencies: TuiDe
     void checkRoute()
     return true
   }
+  function flushInteraction(): Promise<void> {
+    if (!pendingInteraction || !controller.current()) return Promise.resolve()
+    const { sessionID } = pendingInteraction
+    pendingInteraction = undefined
+    return controller.interact(sessionID)
+  }
+  function userInteraction(sessionID: string) {
+    if (disposed) return
+    const visible = routeID()
+    // A newly created conversation can send its hook before navigating from home.
+    // Other sessions, including subagents, must not reactivate the selected root.
+    if (visible !== undefined && sessionID !== visible && sessionID !== controller.current()) return
+    if (visible === undefined && controller.current() !== undefined) return
+    pendingInteraction = { sessionID, routeID: visible }
+    if (recoverRoute() || resolving) return
+    void flushInteraction().catch(report)
+  }
   const events = (["session.status", "permission.asked", "permission.replied", "question.asked", "question.replied", "question.rejected"] as const)
     .map((type) => api.event.on(type, (event) => {
+      if (type === "permission.replied" || type === "question.replied" || type === "question.rejected") {
+        userInteraction(event.properties.sessionID)
+      }
       if (recoverRoute()) return
       if (event.properties.sessionID !== controller.current()) return
       refreshActivity()
     }))
   events.push(
+    api.event.on("tui.command.execute", (event) => {
+      const sessionID = interactionSession(event.properties.command)
+      if (sessionID !== undefined) userInteraction(sessionID)
+    }),
     api.event.on("session.updated", (event) => {
       if (recoverRoute()) return
       const session = event.properties.info

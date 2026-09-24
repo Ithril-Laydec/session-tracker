@@ -4,6 +4,8 @@ import type { TuiPluginApi, TuiRouteCurrent } from "@opencode-ai/plugin/tui"
 import { startSessionTracker, type TuiDependencies } from "./tui"
 import { watchRoute } from "./lib/reactive-route"
 import { createTracker } from "./lib/tracker"
+import { createInteractionHooks } from "./server"
+import { interactionCommand } from "./lib/interaction-command"
 import type { TrackerPort } from "./lib/tui-controller"
 import { METADATA_KEY, type Observation, type SessionSource, type SourceSession, type TrackerState } from "./lib/model"
 
@@ -74,10 +76,132 @@ function harness() {
   return {
     api, calls, observations, retries, listeners, root, tracker, setRoute, start,
     nextPublication: () => new Promise<void>((resolve) => { published = resolve }),
-    emit: (type: string, properties: unknown = {}) => listeners.get(type)!({ properties }),
+    emit: (type: string, properties: unknown = {}) => listeners.get(type)?.({ properties }),
     async dispose() { await dispose(); cleanup() },
   }
 }
+
+function persistedTracker(root: SourceSession) {
+  return createTracker({
+    async get(id) {
+      if (id !== root.id) throw new Error("Unexpected conversation")
+      return structuredClone(root)
+    },
+    async updateMetadata(_id, metadata) { root.metadata = structuredClone(metadata) },
+    async live() { return { statuses: {}, questions: [], permissions: [] } },
+  })
+}
+
+test.each(["archived", "stashed"] as const)("a submitted root prompt reopens %s via the server bridge, preserving other state", async (lifecycle) => {
+  const h = harness()
+  h.root.metadata = { other: "keep", [METADATA_KEY]: {
+    schemaVersion: 1, sessionID: "root", lifecycle, terminal: "closed", priority: 2,
+    recovery: { slot: 4 },
+  } }
+  await h.start({ tracker: persistedTracker(h.root) })
+  expect(h.root.metadata[METADATA_KEY]).toMatchObject({ lifecycle, terminal: "open" })
+  const hook = createInteractionHooks({ tui: { publish: async ({ body }) => {
+    if (body) h.emit(body.type, body.properties)
+  } } })
+  const next = h.nextPublication()
+  await hook["chat.message"]!({ sessionID: "root" }, {} as never)
+  await next
+  expect(h.root.metadata).toEqual({ other: "keep", [METADATA_KEY]: {
+    schemaVersion: 1, sessionID: "root", lifecycle: "open", terminal: "open", priority: 2,
+    recovery: { slot: 4 },
+  } })
+  await h.dispose()
+})
+
+test.each(["permission.replied", "question.replied", "question.rejected"] as const)("%s reopens a root but ignores subagent replies", async (event) => {
+  const h = harness()
+  h.root.metadata![METADATA_KEY] = { schemaVersion: 1, sessionID: "root", lifecycle: "stashed", terminal: "open" }
+  await h.start({ tracker: persistedTracker(h.root) })
+  h.emit(event, { sessionID: "child", requestID: "child-request" })
+  await Promise.resolve()
+  expect(h.root.metadata![METADATA_KEY]).toMatchObject({ lifecycle: "stashed" })
+  const next = h.nextPublication()
+  h.emit(event, { sessionID: "root", requestID: "root-request" })
+  await next
+  expect(h.root.metadata![METADATA_KEY]).toMatchObject({ lifecycle: "open" })
+  await h.dispose()
+})
+
+test("opening, status, assistant/history/replay messages and organization metadata never reactivate a conversation", async () => {
+  const h = harness()
+  h.root.metadata![METADATA_KEY] = { schemaVersion: 1, sessionID: "root", lifecycle: "archived", terminal: "open" }
+  await h.start({ tracker: persistedTracker(h.root) })
+  for (const event of ["session.status", "permission.asked", "question.asked"]) {
+    const next = h.nextPublication()
+    h.emit(event, { sessionID: "root" })
+    await next
+  }
+  for (const role of ["assistant", "user"]) {
+    h.emit("message.updated", { info: { id: "msg_replay", sessionID: "root", role, time: { created: Date.now() } } })
+    h.emit("message.part.updated", { part: { messageID: "msg_replay", sessionID: "root", type: "text", text: "replayed" } })
+  }
+  h.emit("tui.command.execute", { command: "prompt.submit" })
+  h.emit("tui.command.execute", { command: interactionCommand("child") })
+  h.emit("tui.command.execute", { command: interactionCommand("unrelated") })
+  const next = h.nextPublication()
+  h.root.metadata![METADATA_KEY] = { ...(h.root.metadata![METADATA_KEY] as object), lifecycle: "stashed" }
+  h.emit("session.updated", { info: h.root })
+  await next
+  expect(h.root.metadata![METADATA_KEY]).toMatchObject({ lifecycle: "stashed" })
+  await h.dispose()
+})
+
+test("a first prompt arriving on home is applied when its new root becomes visible", async () => {
+  const h = harness()
+  h.setRoute({ name: "home" })
+  const applied = deferred<void>()
+  h.tracker.setLifecycle = async (id, lifecycle) => {
+    h.calls.push(`lifecycle:${id}:${lifecycle}`)
+    applied.resolve()
+    return { schemaVersion: 1, sessionID: id, lifecycle, terminal: "open" }
+  }
+  await h.start()
+  h.emit("tui.command.execute", { command: interactionCommand("root") })
+  expect(h.calls.filter((call) => call.startsWith("lifecycle:"))).toEqual([])
+  h.setRoute({ name: "session", params: { sessionID: "root" } })
+  await applied.promise
+  expect(h.calls.filter((call) => call.startsWith("lifecycle:"))).toEqual(["lifecycle:root:open"])
+  await h.dispose()
+})
+
+test("a prompt received during initial selection is not lost", async () => {
+  const h = harness()
+  const opened = deferred<TrackerState>()
+  const started = deferred<void>()
+  h.tracker.open = async () => { started.resolve(); return opened.promise }
+  h.tracker.setLifecycle = async (id, lifecycle) => {
+    h.calls.push(`lifecycle:${id}:${lifecycle}`)
+    return { schemaVersion: 1, sessionID: id, lifecycle, terminal: "open" }
+  }
+  const starting = h.start()
+  await started.promise
+  h.emit("tui.command.execute", { command: interactionCommand("root") })
+  opened.resolve({ schemaVersion: 1, sessionID: "root", lifecycle: "stashed", terminal: "open" })
+  await starting
+  expect(h.calls.filter((call) => call.startsWith("lifecycle:"))).toEqual(["lifecycle:root:open"])
+  await h.dispose()
+})
+
+test("a pending home prompt is discarded if navigation selects a different conversation", async () => {
+  const h = harness()
+  h.setRoute({ name: "home" })
+  h.tracker.setLifecycle = async (id, lifecycle) => {
+    h.calls.push(`lifecycle:${id}:${lifecycle}`)
+    return { schemaVersion: 1, sessionID: id, lifecycle, terminal: "open" }
+  }
+  await h.start()
+  h.emit("tui.command.execute", { command: interactionCommand("other-root") })
+  const next = h.nextPublication()
+  h.setRoute({ name: "session", params: { sessionID: "root" } })
+  await next
+  await h.dispose()
+  expect(h.calls.filter((call) => call.startsWith("lifecycle:"))).toEqual([])
+})
 
 test("TUI uses root events and reactive navigation with no periodic reads, then disposes without closing", async () => {
   const h = harness()
@@ -260,6 +384,7 @@ test.each([
     async live() { return { statuses: {}, questions: [], permissions: [] } },
   })
   h.tracker.close = tracker.close
+  h.tracker.setLifecycle = tracker.setLifecycle
   h.api.keymap.registerLayer({ commands: [{ name: "app.exit", slashName: "exit", run() { order.push("exit"); exited.resolve() } }] })
   // A request widget's app.exit rejects the ask; /archive and /stash must reach the process exit.
   h.api.keymap.registerLayer({ commands: [{ name: "app.exit", run() { order.push("reject") } }] })
@@ -274,12 +399,17 @@ test.each([
   }, otherPlugin: { keep: true } }])
   h.api.keymap.dispatchCommand(command.name)
   h.emit("session.status", { sessionID: "root" })
+  h.emit("tui.command.execute", { command: interactionCommand("root") })
+  h.emit("question.replied", { sessionID: "root" })
   commit.resolve()
   await exited.promise
+  h.emit("tui.command.execute", { command: interactionCommand("root") })
+  h.emit("permission.replied", { sessionID: "root" })
   expect(order).toEqual(["write:root", "committed", "exit"])
   expect(h.root.metadata).toEqual(writes[0]!)
   expect(h.calls.some((call) => call === "toast")).toBe(false)
   await h.dispose()
+  expect(writes).toHaveLength(1)
 })
 
 test.each([

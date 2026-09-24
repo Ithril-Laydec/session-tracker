@@ -85,8 +85,12 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
                 return frame()
         raise AssertionError("Selector did not reach expected frame: " + repr(frame()))
     def conversation_rows(text):
-        return [line for line in text.replace("\r", "").split("\n")
-            if re.match(r"^[> ] +[—▶■?]\s+[●○—]\s+", line)]
+        rows = []
+        for line in text.replace("\r", "").split("\n"):
+            match = re.match(r"^[> ] ([▶■? ]) ([●○ ]) (.{8}) .+ OpenCode$", line)
+            if match and match[3].strip() in ["open", "archived", "stash"]:
+                rows.append(line)
+        return rows
     try:
         count = 3 if mutations else 2
         screen = wait_for(lambda text: len(conversation_rows(text)) == count and "Le" in conversation_rows(text)[1]
@@ -100,6 +104,9 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
         assert all(len(line) <= columns for line in lines), lines
         assert "Ma" in conversation_rows(screen)[0], screen
         assert len(conversation_rows(screen)) == count, "Each conversation must occupy one row: " + screen
+        assert conversation_rows(screen)[1][2:6] == "    ", "Untracked history must leave A/T blank: " + screen
+        assert conversation_rows(screen)[0][2] == ("■" if mutations else " "), screen
+        assert conversation_rows(screen)[0][4] == "●", screen
         assert "open" in screen, screen
         assert ("3 sessions" if mutations else "2 sessions") in screen, screen
         initial_screen = lines

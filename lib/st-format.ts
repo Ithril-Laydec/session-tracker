@@ -120,8 +120,8 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
     const selected = sessionKey(row) === options.selectedID
     const lead = options.interactive ? (selected ? "> " : "  ").slice(0, prefixWidth) : ""
     const state = lifecycleLabel(row.lifecycle)
-    const activity = row.activity === null ? "—" : activityIcons[row.activity]
-    const terminal = row.terminal === null ? "—" : terminalIcons[row.terminal]
+    const activity = row.activity === null ? "" : activityIcons[row.activity]
+    const terminal = row.terminal === null ? "" : terminalIcons[row.terminal]
     const time = formatActivityTime(row.lastActivityAt, options.now)
     const stateColor = row.lifecycle === "open" ? "32" : row.lifecycle === "archived" ? "2" : "34"
     const activityColor = row.activity === "working" ? "31" : row.activity === "asking" ? "33" : row.activity === "stopped" ? "32" : "90"

@@ -34,6 +34,7 @@ export async function resolveRootSession(
 export function createTuiController(tracker: TrackerPort, publisher: PublisherPort, observed?: (observation: Observation) => void) {
   let current: string | undefined
   let revision = 0
+  let rootRevision = 0
   let opened = false
   let disposed = false
   let selecting = false
@@ -104,6 +105,7 @@ export function createTuiController(tracker: TrackerPort, publisher: PublisherPo
       if (session?.parentID) return refresh()
       if (current === session?.id) return refresh()
       current = session?.id
+      rootRevision++
       opened = false
       revision++
       pendingRefresh = undefined
@@ -117,6 +119,20 @@ export function createTuiController(tracker: TrackerPort, publisher: PublisherPo
       revision++
       pendingRefresh = undefined
       return refresh()
+    },
+    /** A confirmed user action on the root, never a status/history notification. */
+    interact(sessionID: string): Promise<void> {
+      if (disposed || selecting || quitting || current !== sessionID) return Promise.resolve()
+      const rootVersion = rootRevision
+      revision++
+      pendingRefresh = undefined
+      return enqueue(async () => {
+        // A deliberate close takes precedence over an interaction still queued.
+        if (disposed || selecting || quitting || current !== sessionID || rootRevision !== rootVersion) return
+        await tracker.setLifecycle(sessionID, "open")
+        const version = revision
+        if (relevant(sessionID, version)) await observe(sessionID, version)
+      })
     },
     setLifecycle(lifecycle: Lifecycle): Promise<void> {
       if (disposed || selecting || quitting || !current) return Promise.reject(new Error("Select a root conversation first"))

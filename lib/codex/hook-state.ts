@@ -9,6 +9,7 @@ export interface CodexHook {
   tool_name?: string
   turn_id?: string
   tool_use_id?: string
+  trigger?: string
 }
 
 const events = new Set(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "Interrupt",
@@ -28,6 +29,7 @@ export function parseCodexHook(input: unknown): CodexHook | undefined {
     ...(typeof input.tool_name === "string" ? { tool_name: input.tool_name } : {}),
     ...(typeof input.turn_id === "string" ? { turn_id: input.turn_id } : {}),
     ...(typeof input.tool_use_id === "string" ? { tool_use_id: input.tool_use_id } : {}),
+    ...(typeof input.trigger === "string" ? { trigger: input.trigger } : {}),
   }
 }
 
@@ -35,6 +37,10 @@ export interface HookActivity {
   activity: Activity | null
   turnID?: string
   beforeCompact?: Activity | null
+}
+
+export function isQuestionTool(name: string | undefined): boolean {
+  return /(?:^|[._])request_user_input(?:_async)?$/.test(name ?? "")
 }
 
 /** Hooks approximate activity; approval resolution has no dedicated event in Codex. */
@@ -52,7 +58,7 @@ export function reduceHookActivity(previous: HookActivity | undefined, hook: Cod
   if (event === "PermissionRequest") return { ...base, activity: "asking" }
   if (event === "PreCompact") return { ...base, activity: "working", beforeCompact: previous?.activity ?? null }
   if (event === "PostCompact") return { ...base, activity: previous?.beforeCompact ?? previous?.activity ?? null }
-  if (event === "PreToolUse" && /(?:^|[._])request_user_input(?:_async)?$/.test(hook.tool_name ?? "")) {
+  if (event === "PreToolUse" && isQuestionTool(hook.tool_name)) {
     return { ...base, activity: "asking" }
   }
   return { ...base, activity: "working" }

@@ -15,6 +15,21 @@ function fixture() {
 }
 
 describe("durable root intent", () => {
+  test.each(["archived", "stashed"] as const)("reactivation of %s preserves terminal, priority and recovery metadata", async (lifecycle) => {
+    const f = fixture()
+    f.session.metadata![METADATA_KEY] = {
+      schemaVersion: 1, sessionID: "ses_root", lifecycle, terminal: "open", priority: 4,
+      recovery: { slot: 3, directory: "/project" }, futureField: "keep",
+    }
+    await f.tracker.setLifecycle("ses_root", "open")
+    expect(f.session.metadata![METADATA_KEY]).toEqual({
+      schemaVersion: 1, sessionID: "ses_root", lifecycle: "open", terminal: "open", priority: 4,
+      recovery: { slot: 3, directory: "/project" }, futureField: "keep",
+    })
+    await f.tracker.setLifecycle("ses_root", "open")
+    expect(f.writes).toHaveLength(1)
+  })
+
   test("reopen after abrupt loss keeps open; only explicit close clears the latch", async () => {
     const f = fixture()
     await f.tracker.open("ses_root")
