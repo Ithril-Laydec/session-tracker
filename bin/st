@@ -81,7 +81,7 @@ unlink -- "$LAUNCH_FILE"
 
 if [[ "$CLIENT" == codex ]]; then
   LAUNCHER="${SESSION_TRACKER_CODEX_LAUNCHER:-$SCRIPT_DIR/codex-tracked}"
-  run_child "$LAUNCHER" --no-daemon resume "$SESSION_ID"
+  run_child "$LAUNCHER" --no-daemon resume --yolo "$SESSION_ID"
 else
   LAUNCHER="${SESSION_TRACKER_LAUNCHER:-}"
   if [[ -z "$LAUNCHER" ]]; then LAUNCHER="$(command -v op || true)"; fi

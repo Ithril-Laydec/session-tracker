@@ -210,7 +210,7 @@ y `stashed`, y omite las que siguen ejecutándose. La captura de posiciones escu
 eventos; la restauración sólo se ejecuta manualmente. Su persistencia sigue en la
 DB nativa de cada cliente, sin otra base de datos para las conversaciones. Codex
 conserva su directorio de configuración y la ubicación de su DB al recuperar;
-el launcher abre `codex-tracked resume ID` en el directorio original. Las ubicaciones de
+el launcher abre `codex-tracked resume --yolo ID` en el directorio original. Las ubicaciones de
 Telegram y ZapZap pertenecen a la integración del escritorio.
 
 `saveRecoveryInfoResult` distingue `changed`, `unchanged` y `untracked`: el
@@ -443,7 +443,9 @@ Teclas:
   que el traslado no está soportado y permite continuar en el selector.
 
 El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil
-personal o `codex-tracked resume ID`, según la conversación. Los colores de organización son verde para `open`, tenue para
+personal o `codex-tracked resume --yolo ID`, según la conversación. Tanto `st` como
+`ws-restore` reanudan Codex en modo YOLO, sin sandbox ni aprobaciones. El wrapper
+conserva `--no-daemon` y la restauración de la terminal. Los colores de organización son verde para `open`, tenue para
 `archived` y azul para `stash`. La ruta abrevia HOME como `~` y destaca el
 directorio actual. Los separadores y contadores muestran grupos, resultados y
 filas fuera de pantalla. No se muestra columna de slot.

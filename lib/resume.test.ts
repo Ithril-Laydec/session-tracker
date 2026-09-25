@@ -7,9 +7,9 @@ import { assertCodexResumeDatabase, resumeCommand } from "./resume"
 const temporary: string[] = []
 afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
 
-test("resume routes native IDs to the corresponding client wrapper", () => {
+test("resume routes native IDs to the corresponding wrapper and enables YOLO for Codex", () => {
   expect(resumeCommand({ sessionID: "ses_root" })).toEqual(["op", "--session", "ses_root"])
-  expect(resumeCommand({ client: "codex", sessionID: "native-uuid" })).toEqual(["codex-tracked", "resume", "native-uuid"])
+  expect(resumeCommand({ client: "codex", sessionID: "native-uuid" })).toEqual(["codex-tracked", "resume", "--yolo", "native-uuid"])
   expect(() => resumeCommand({ client: "codex", sessionID: "id; arbitrary" })).toThrow()
 })
 

@@ -1,6 +1,6 @@
 {
   "name": "session-tracker",
-  "version": "2.1.0+codex.20260924170424",
+  "version": "2.1.0+codex.20260925070540",
   "description": "Track root Codex conversations alongside OpenCode in st and Polybar using lifecycle hooks.",
   "author": {
     "name": "Ithril-Laydec"

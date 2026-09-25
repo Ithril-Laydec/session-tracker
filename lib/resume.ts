@@ -6,7 +6,7 @@ import { defaultCodexDatabasePath } from "./codex/paths"
 /** Literal argv shared by consumers; cwd and client environment belong to the launcher. */
 export function resumeCommand(reference: SessionRef): string[] {
   if (!/^[a-zA-Z0-9_-]+$/.test(reference.sessionID)) throw new Error("Identificador de conversación no válido")
-  return clientOf(reference) === "codex" ? ["codex-tracked", "resume", reference.sessionID]
+  return clientOf(reference) === "codex" ? ["codex-tracked", "resume", "--yolo", reference.sessionID]
     : ["op", "--session", reference.sessionID]
 }
 
