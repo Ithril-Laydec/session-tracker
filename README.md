@@ -126,9 +126,17 @@ de creación; no supone que heredar `CODEX_THREAD_ID` convierta a un hijo en ra�
 No guarda prompts, respuestas ni argumentos de herramientas en el tracker.
 
 La primera observación válida guarda `terminal=open`. **Codex puede diferir
-`SessionStart` hasta el primer envío**: una TUI nueva que todavía no ha recibido
-un prompt puede no tener snapshot ni intención de recuperación guardada. No hay
-sondeo para inventar esa presencia antes del primer hook.
+`SessionStart` hasta el primer envío**. Al reanudar un ID explícito sin prompt,
+`codex-tracked` ejecuta una observación inicial: verifica el proceso Codex, su
+Kitty y la raíz nativa, y publica `stopped`. Así las conversaciones recuperadas
+por `ws-restore` o abiertas desde `st` aparecen en Polybar antes del primer mensaje.
+Conserva su organización y sólo guarda `terminal=open` si hacía falta.
+
+Esta observación usa el mismo bloqueo que los hooks y no reemplaza un estado que
+ya hayan publicado, incluido un cierre explícito. El auxiliar es silencioso,
+tiene un plazo de ocho segundos y termina tras el arranque; no hay un sondeo
+periódico. Las conversaciones nuevas, los selectores y las reanudaciones cuyo
+ID o configuración no pueden verificarse siguen dependiendo del primer hook.
 
 `UserPromptSubmit` reactiva la organización a `open`. También lo hacen la respuesta
 a `request_user_input` y una compactación solicitada manualmente. Un evento de
@@ -141,6 +149,7 @@ La actividad de Codex se aproxima mediante estos eventos:
 
 | Evento | Actividad observada |
 | --- | --- |
+| Reanudación explícita verificada, sin prompt | `stopped` |
 | `SessionStart` normal | `stopped` |
 | `UserPromptSubmit`, herramientas, compactación | `working` |
 | `PermissionRequest` o herramienta `request_user_input` | `asking` |

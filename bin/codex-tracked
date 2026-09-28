@@ -5,11 +5,13 @@ No PTY proxy, server, or replacement client: Codex inherits the original termina
 Subcommands such as app-server and exec are passed directly to the native binary.
 """
 import os
+from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import termios
+import threading
 
 
 NON_INTERACTIVE = {
@@ -25,7 +27,7 @@ VALUE_OPTIONS = {
 }
 
 
-def is_local_tui(arguments):
+def local_tui_mode(arguments):
     """Recognize documented CLI modes without interpreting prompts or shell syntax."""
     skip = False
     first_positional = None
@@ -36,13 +38,49 @@ def is_local_tui(arguments):
         if arg == "--":
             break
         if arg in ("-h", "--help", "-V", "--version", "--remote") or arg.startswith("--remote="):
-            return False
+            return None
         if arg in VALUE_OPTIONS:
             skip = True
             continue
         if not arg.startswith("-") and first_positional is None:
             first_positional = arg
-    return first_positional not in NON_INTERACTIVE
+    return None if first_positional in NON_INTERACTIVE else first_positional or ""
+
+
+def stop_bootstrap(observer):
+    if observer is None:
+        return
+    try:
+        if observer.poll() is None:
+            # The helper and any short-lived metadata RPC share their own group.
+            os.killpg(observer.pid, signal.SIGKILL)
+        observer.wait()
+    except OSError:
+        pass
+
+
+def start_resume_tracking(child):
+    """Observe an explicit resume once; real hooks take over when input begins."""
+    try:
+        stat = Path(f"/proc/{child.pid}/stat").read_text()
+        ticks = stat[stat.rindex(")") + 1:].split()[19]
+        observer = subprocess.Popen(
+            [str(Path(__file__).resolve().with_name("codex-bootstrap")), str(child.pid), ticks],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, ValueError, IndexError):
+        return None
+
+    def reap():
+        try:
+            observer.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            stop_bootstrap(observer)
+
+    # Reap promptly even when the foreground conversation remains open for days.
+    threading.Thread(target=reap, daemon=True).start()
+    return observer
 
 
 # Codex 0.156.1 tui.rs::restore_after_exit, alternate_screen.rs and keyboard_modes.rs:
@@ -64,8 +102,8 @@ def main():
         print("No se encuentra el binario nativo de Codex en PATH", file=sys.stderr)
         return 127
     arguments = sys.argv[1:]
-    interactive = is_local_tui(arguments)
-    if not interactive:
+    mode = local_tui_mode(arguments)
+    if mode is None:
         os.execv(native, [native, *arguments])
     if "--no-daemon" not in arguments:
         arguments = ["--no-daemon", *arguments]
@@ -74,6 +112,7 @@ def main():
 
     original = termios.tcgetattr(0)
     child = None
+    observer = None
     pending_signal = None
 
     def forward(signum, _frame):
@@ -89,6 +128,8 @@ def main():
         signal.signal(signum, forward)
     try:
         child = subprocess.Popen([native, *arguments])
+        if mode == "resume":
+            observer = start_resume_tracking(child)
         if pending_signal is not None:
             forward(pending_signal, None)
         status = child.wait()
@@ -97,6 +138,7 @@ def main():
         print("No se pudo iniciar Codex", file=sys.stderr)
         return 127
     finally:
+        stop_bootstrap(observer)
         try:
             os.write(1, TERMINAL_CLEANUP)
         except OSError:
