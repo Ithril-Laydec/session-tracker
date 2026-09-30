@@ -6,6 +6,7 @@ import { clientOf, sessionKey, type Client } from "./client"
 import { setCodexPriorities } from "./codex/store"
 import { withFileLock } from "./file-lock"
 import type { ListingRow } from "./listing"
+import { planPriorityMove } from "./priority-order"
 
 interface IntentUpdate extends PriorityUpdate { client: Client; databasePath: string }
 interface PriorityIntent { schemaVersion: 1; updates: IntentUpdate[] }
@@ -92,22 +93,17 @@ export async function changePriorityOrder(options: PriorityPaths & {
   await withFileLock(`${options.journalPath}.lock`, async () => {
     await replay(options.journalPath, options.apply ?? apply)
     const rows = (await options.load()).filter((row) => row.lifecycle === "open" && row.terminal === "open" && row.live)
-      .sort((left, right) => right.priority - left.priority || sessionKey(left).localeCompare(sessionKey(right)))
     if (rows.length !== options.expected.length || rows.some((row) => !options.expected.some((old) => sessionKey(old) === sessionKey(row) && old.priority === row.priority))) {
       throw new Error("La lista de prioridades cambió; pulsa r para actualizarla")
     }
-    const position = rows.findIndex((row) => sessionKey(row) === options.key)
-    if (position < 0) throw new Error("La conversación no está en la lista de prioridades")
-    const next = position + (options.direction === "up" ? -1 : 1)
-    if (next < 0 || next >= rows.length) return
-    ;[rows[position], rows[next]] = [rows[next]!, rows[position]!]
-    const updates = rows.flatMap((row, index): IntentUpdate[] => {
-      const priority = rows.length - index - 1
-      if (row.priority === priority) return []
+    const byKey = new Map(rows.map((row) => [sessionKey(row), row]))
+    const changes = planPriorityMove(rows.map((row) => ({ key: sessionKey(row), priority: row.priority })), options.key, options.direction)
+    const updates = changes.map(({ key, priority }): IntentUpdate => {
+      const row = byKey.get(key)!
       const client = clientOf(row)
       const databasePath = client === "codex" ? options.codexDatabasePath : options.databasePath
       if (!databasePath) throw new Error("Falta la base de datos del cliente")
-      return [{ client, databasePath, sessionID: row.sessionID, priority, expectedPriority: row.priority }]
+      return { client, databasePath, sessionID: row.sessionID, priority, expectedPriority: row.priority }
     })
     if (!updates.length) return
     saveIntent(options.journalPath, updates)

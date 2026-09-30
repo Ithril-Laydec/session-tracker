@@ -442,7 +442,12 @@ Teclas:
   por los estados actuales.
 - `p`: prioridades globales de conversaciones `open`, con terminal abierta y
   proceso vivo. `Alt+j/k` o `Alt+↓/↑` mueve la seleccionada un puesto, resolviendo
-  empates; `p` o `Esc` vuelve al listado. La prioridad queda en metadata nativa.
+  empates. Si ya es la primera, cada subida aumenta su prioridad en uno, sin
+  limitarla al número de conversaciones: puede tener 10 aunque sólo haya cinco,
+  y una conversación que vuelva con prioridad 8 quedará debajo. Reordenar otras
+  filas conserva esos niveles; no se renumera toda la lista desde cero. Si ya
+  es la última, bajar reduce su prioridad hasta un mínimo de 0. `p` o `Esc`
+  vuelve al listado. La prioridad queda en metadata nativa de cada cliente.
 - `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación.
 - `o`: en OpenCode, trasladar la asociación nativa al directorio actual y abrir allí. El
   destino debe ser un proyecto ya registrado en OpenCode. Si la conversación

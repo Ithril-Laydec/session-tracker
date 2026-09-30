@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process"
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, parse, relative } from "node:path"
 import { METADATA_KEY, readStoredState, record, type Lifecycle, type StoredTrackerState } from "./model"
+import { planPriorityMove } from "./priority-order"
 
 interface SessionRow { id: string; parent_id: string | null; directory: string; title: string; metadata: string | null; time_archived: number | null }
 const lifecycleCycle: Record<Lifecycle, Lifecycle> = { open: "archived", archived: "stashed", stashed: "open" }
@@ -81,7 +82,7 @@ export function setPriorities(databasePath: string, updates: readonly PriorityUp
   })
 }
 
-/** Move exactly one position, including ties, while preserving the other relative positions. */
+/** Share st's ordering rules, including numeric adjustment past the first/last row. */
 export function adjustPriority(databasePath: string, sessionID: string, direction: "up" | "down", rows: readonly PriorityRow[]): void {
   if (direction !== "up" && direction !== "down") throw new Error("Dirección de prioridad inválida")
   transaction(databasePath, (db) => {
@@ -91,16 +92,12 @@ export function adjustPriority(databasePath: string, sessionID: string, directio
       if (entry.state.lifecycle !== "open" || entry.state.terminal !== "open"
         || (entry.state.priority ?? 0) !== row.priority) throw new Error("La lista de prioridades cambió; actualízala antes de mover")
       return entry
-    }).sort((left, right) => (right.state.priority ?? 0) - (left.state.priority ?? 0)
-      || left.state.sessionID.localeCompare(right.state.sessionID))
-    const index = entries.findIndex((entry) => entry.state.sessionID === sessionID)
-    if (index < 0) throw new Error("La conversación no está en la lista de prioridades")
-    const next = index + (direction === "up" ? -1 : 1)
-    if (next < 0 || next >= entries.length) return
-    ;[entries[index], entries[next]] = [entries[next]!, entries[index]!]
-    for (const [position, entry] of entries.entries()) {
-      const priority = entries.length - position - 1
-      if ((entry.state.priority ?? 0) !== priority) save(db, entry, { ...entry.state, priority })
+    })
+    const byID = new Map(entries.map((entry) => [entry.state.sessionID, entry]))
+    const changes = planPriorityMove(entries.map((entry) => ({ key: entry.state.sessionID, priority: entry.state.priority ?? 0 })), sessionID, direction)
+    for (const { key, priority } of changes) {
+      const entry = byID.get(key)!
+      save(db, entry, { ...entry.state, priority })
     }
   })
 }

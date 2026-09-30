@@ -148,6 +148,14 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
             os.write(master, b"\x1bk")
             wait_for(lambda text: stored("ses_main").get("priority", 0) > stored("ses_second").get("priority", 0)
                 and "saving" not in text and "loading" not in text and re.search(r"^> .*\s1\s+—\s+Main conversation", text, re.M))
+            # Raising the first row keeps increasing its stored value, even
+            # with only two active conversations and a filtered priority view.
+            for priority in range(2, 11):
+                os.write(master, b"\x1bk")
+                wait_for(lambda text: stored("ses_main").get("priority", 0) == priority
+                    and "saving" not in text and "loading" not in text
+                    and re.search(r"^> .*\s" + str(priority) + r"\s+—\s+Main conversation", text, re.M))
+            assert stored("ses_second").get("priority", 0) == 0
             os.write(master, b"p/legacy\r")
             wait_for(lambda text: "Filter: legacy" in text)
         os.write(master, b"\r")

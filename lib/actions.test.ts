@@ -119,6 +119,20 @@ test("priority stale list, inactive rows and duplicates fail atomically", async 
   expect(await readFile(path)).toEqual(before)
 })
 
+test("a single conversation can increase past list size and decrease while preserving native metadata", async () => {
+  const { path } = await fixture()
+  for (let priority = 0; priority < 10; priority++) {
+    adjustPriority(path, "ses_a", "up", [{ sessionID: "ses_a", priority }])
+    expect(metadata(path, "ses_a")[METADATA_KEY].priority).toBe(priority + 1)
+  }
+  expect(metadata(path, "ses_a")).toMatchObject({
+    [METADATA_KEY]: { priority: 10, terminal: "open", lifecycle: "open", future: "preserved" }, other: { setting: true },
+  })
+  adjustPriority(path, "ses_a", "down", [{ sessionID: "ses_a", priority: 10 }])
+  expect(metadata(path, "ses_a")[METADATA_KEY].priority).toBe(9)
+  expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(0)
+})
+
 test("directory move updates native project/path, clears workspace and saves private original metadata", async () => {
   const { path, directory } = await fixture()
   moveDirectory(path, "ses_a", "/destination/sub", {
