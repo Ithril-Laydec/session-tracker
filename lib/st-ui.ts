@@ -1,7 +1,9 @@
 import { clientOf, sessionKey, type Client } from "./client"
 import { filterListing, sortListing, type ListingFilters, type ListingRow } from "./listing"
-import { fit, formatListing } from "./st-format"
+import { resolve } from "node:path"
+import { fit, formatListing, formatPriorityDirectories } from "./st-format"
 import { renderChrome, renderCount, renderMore } from "./st-chrome"
+import { priorityDirectoryRows, type PriorityDirectory } from "./priority-directories"
 export { formatListing, terminalText, formatActivityTime, compactPath, type FormatListingOptions } from "./st-format"
 
 /** Text keys are passed as their text; navigation/control keys use these semantic names. */
@@ -20,9 +22,9 @@ export interface ListingUIOptions extends ListingFilters {
   terminal: ListingTerminal
   subscribe?: (refresh: () => void) => () => void
   warning?: () => string
-  /** Callback IDs are sessionKey values; selections below retain the native ID and client. */
+  /** Lifecycle callback IDs are sessionKey values; selections retain the native ID and client. */
   cycleLifecycle?: (sessionID: string) => Promise<void>
-  adjustPriority?: (sessionID: string, direction: "up" | "down", rows: readonly ListingRow[]) => Promise<void>
+  adjustPriority?: (directory: string, direction: "up" | "down", rows: readonly ListingRow[]) => Promise<void>
   loadActivity?: (sessionIDs: readonly string[]) => Promise<Record<string, number | null>>
 }
 export interface ListingSelection { client?: Client; sessionID: string; directory: string; moveDirectory?: true }
@@ -50,6 +52,8 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
   }
   let rows: ListingRow[] = []
   let filtered: ListingRow[] = []
+  let directories: PriorityDirectory[] = []
+  let exactDirectory: string | undefined
   let selected = 0
   let offset = 0
   let all = options.all ?? false
@@ -72,15 +76,16 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
   const originalLifecycle = new Map<string, ListingRow["lifecycle"]>()
   const groupLifecycle = (row: ListingRow) => originalLifecycle.get(sessionKey(row)) ?? row.lifecycle
 
-  const priorityRows = (display = false) => rows.filter((row) => (display ? groupLifecycle(row) : row.lifecycle) === "open" && row.terminal === "open" && row.live)
-    .sort((left, right) => right.priority - left.priority || sessionKey(left).localeCompare(sessionKey(right)))
+  const priorityRows = () => priorityDirectoryRows(rows).flatMap((group) => group.sessions)
+  const normalRows = () => exactDirectory ? rows.filter((row) => row.terminal === "open" && resolve(row.directory) === exactDirectory) : rows
+  const normalFilters = (query = search): ListingFilters => exactDirectory ? { all: true, search: query } : { ...options, all, project, search: query }
+  const displayLength = () => priorityMode ? directories.length : filtered.length
   const filter = () => {
-    const previous = filtered[selected] ? sessionKey(filtered[selected]!) : undefined
-    filtered = priorityMode
-      ? filterListing(priorityRows(true), { all: true, search })
-      : sortListing(filterListing(rows, { ...options, all, project, search }), groupLifecycle)
-    const same = previous ? filtered.findIndex((row) => sessionKey(row) === previous) : -1
-    selected = same >= 0 ? same : Math.max(0, Math.min(selected, filtered.length - 1))
+    const previous = priorityMode ? directories[selected]?.directory : filtered[selected] ? sessionKey(filtered[selected]!) : undefined
+    if (priorityMode) directories = priorityDirectoryRows(rows, search)
+    else filtered = sortListing(filterListing(normalRows(), normalFilters()), groupLifecycle)
+    const same = previous ? priorityMode ? directories.findIndex((row) => row.directory === previous) : filtered.findIndex((row) => sessionKey(row) === previous) : -1
+    selected = same >= 0 ? same : Math.max(0, Math.min(selected, displayLength() - 1))
   }
   const clearSearch = (reorder = false) => {
     if (reorder) originalLifecycle.clear()
@@ -128,12 +133,12 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
   const paint = () => {
     const width = Math.max(1, terminal.columns())
     const height = Math.max(1, terminal.rows())
-    const scope = priorityMode || (all && !project) ? null : project ?? options.cwd
+    const scope = priorityMode ? null : exactDirectory ?? ((all && !project) ? null : project ?? options.cwd)
     const top = renderChrome({ width, scope, priorityMode, searching, search })
     // Reserve a footer line for counts and a blank/error line, as in the original selector.
     const bodyHeight = Math.max(1, height - top.length - 2)
     let count = Math.max(1, bodyHeight)
-    offset = Math.max(0, Math.min(offset, Math.max(0, filtered.length - count)))
+    offset = Math.max(0, Math.min(offset, Math.max(0, displayLength() - count)))
     if (selected < offset) offset = selected
     if (selected >= offset + count) offset = selected - count + 1
     const current = filtered[selected]
@@ -141,29 +146,31 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
     const emptyMessage = initialLoading ? ["Loading sessions…"]
       : !loaded ? ["Sessions could not be loaded.", "r: retry · q: quit"]
       : !rows.length ? ["No conversations in this database.", "r: reload · q: quit"]
-      : [search ? "No sessions match this search." : priorityMode ? "No open sessions with a live terminal." : "No sessions in this view.",
+      : [search ? "No sessions match this search." : priorityMode ? "No directories with open terminals." : "No sessions in this view.",
         !all || project ? `a: show ${rows.length} across all projects` : "/: edit search · r: reload"]
     const tableOptions = {
-      width, color: true, interactive: true, selectedID: current ? sessionKey(current) : undefined, emptyMessage,
+      width, color: true, interactive: true, selectedID: priorityMode ? directories[selected]?.directory : current ? sessionKey(current) : undefined, emptyMessage,
       cwd: options.cwd, priorityMode, groupLifecycle, showHeader: false, labelGroups: false,
     }
-    let table = formatListing(filtered, { ...tableOptions, offset, limit: count })
+    const renderTable = () => priorityMode ? formatPriorityDirectories(directories, { ...tableOptions, showHeader: bodyHeight > 1, offset, limit: count })
+      : formatListing(filtered, { ...tableOptions, offset, limit: count })
+    let table = renderTable()
     // Group separators consume real lines; keep the selected conversation visible as groups change.
     while (count > 1 && table.split("\n").length + Number(offset > 0)
-      + Number(offset + count < filtered.length) > bodyHeight) {
+      + Number(offset + count < displayLength()) > bodyHeight) {
       count--
       if (selected >= offset + count) offset = selected - count + 1
-      table = formatListing(filtered, { ...tableOptions, offset, limit: count })
+      table = renderTable()
     }
-    loadVisibleActivity(filtered.slice(offset, offset + count))
-    const below = Math.max(0, filtered.length - offset - count)
-    const total = priorityMode ? priorityRows(true).length
-      : filterListing(rows, { ...options, all, project, search: "" }).length
+    if (!priorityMode) loadVisibleActivity(filtered.slice(offset, offset + count))
+    const below = Math.max(0, displayLength() - offset - count)
+    const total = priorityMode ? priorityDirectoryRows(rows).length
+      : filterListing(normalRows(), normalFilters("")).length
     const body = table.split("\n").slice(0, bodyHeight)
     if (offset > 0 && body.length < bodyHeight) body.unshift(renderMore(offset, "above", width))
     if (below > 0 && body.length < bodyHeight) body.push(renderMore(below, "below", width))
     const footer = !loaded ? fit(initialLoading ? "loading…" : "load failed", width, false)
-      : renderCount(total, filtered.length, search !== "", width, mutating ? "saving…" : loading ? "loading…" : undefined)
+      : renderCount(total, displayLength(), search !== "", width, mutating ? "saving…" : loading ? "loading…" : undefined, priorityMode ? "directory" : "session")
     const failure = mutationError ? `Action failed: ${mutationError}` : error ? `Refresh failed: ${error} · r retry`
       : activityError ? `Activity dates unavailable: ${activityError} · r retry` : options.warning?.() ?? ""
     const lines = [...top, ...body, fit(failure, width, false), footer]
@@ -241,44 +248,55 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
         const key = event.key
         if (key === "ctrl-c" || (!searching && (key === "q" || key === "Q"))) return null
         if (key === "enter" && searching) searching = false
-        else if ((key === "enter" || (!searching && key === "o")) && !mutating) {
-          const row = filtered[selected]
+        else if ((key === "enter" || (!searching && key === "o" && !priorityMode)) && !mutating) {
+          const group = priorityMode ? directories[selected] : undefined
+          const row = priorityMode ? group?.sessions.length === 1 ? group.sessions[0] : undefined : filtered[selected]
+          if (group && group.sessions.length > 1) {
+            exactDirectory = group.directory
+            priorityMode = false
+            clearSearch(true)
+          }
           if (row && key === "o" && clientOf(row) === "codex") mutationError = "Codex no permite trasladar una conversación desde st; ábrela con Enter"
           else if (row) return { sessionID: row.sessionID, ...(row.client ? { client: row.client } : {}), directory: key === "o" ? options.cwd : row.directory, ...(key === "o" ? { moveDirectory: true as const } : {}) }
         } else if (key === "escape") {
+          const returnToDirectory = !searching && !search && !priorityMode ? exactDirectory : undefined
           const leavePriorities = !searching && priorityMode
           if (leavePriorities) priorityMode = false
+          if (returnToDirectory) { priorityMode = true; exactDirectory = undefined }
           clearSearch(leavePriorities)
+          if (returnToDirectory) selected = Math.max(0, directories.findIndex((row) => row.directory === returnToDirectory))
         }
         else if (key === "resize") { /* Repaint from the current snapshot. */ }
         else if (key === "up" || (!searching && key === "k")) selected = Math.max(0, selected - 1)
-        else if (key === "down" || (!searching && key === "j")) selected = Math.min(Math.max(0, filtered.length - 1), selected + 1)
+        else if (key === "down" || (!searching && key === "j")) selected = Math.min(Math.max(0, displayLength() - 1), selected + 1)
         else if (key === "home" || (!searching && key === "g")) selected = 0
-        else if (key === "end" || (!searching && key === "G")) selected = Math.max(0, filtered.length - 1)
+        else if (key === "end" || (!searching && key === "G")) selected = Math.max(0, displayLength() - 1)
         else if (searching && key === "backspace") { search = Array.from(search).slice(0, -1).join(""); filter() }
         else if (searching && !["backspace", "enter", "alt-up", "alt-down", "tab"].includes(key) && !/[\u0000-\u001f\u007f-\u009f]/.test(key)) {
           search += key
           filter()
         } else if (key === "/") searching = true
-        else if (key === "a" && !priorityMode) { project = undefined; all = !all; clearSearch(true) }
+        else if (key === "a" && !priorityMode) { exactDirectory = undefined; project = undefined; all = !all; clearSearch(true) }
         else if (key === "r") {
+          const directory = priorityMode ? directories[selected]?.directory : undefined
           clearSearch(true); mutationError = ""; activityError = ""
+          if (directory) selected = Math.max(0, directories.findIndex((row) => row.directory === directory))
           activityGeneration++
           activityCache.clear()
           if (options.loadActivity) for (const row of rows) row.lastActivityAt = null
           refresh()
         }
-        else if (key === "p") { priorityMode = !priorityMode; clearSearch(true) }
-        else if (key === "tab" || key === "\t") {
+        else if (key === "p") { priorityMode = !priorityMode; exactDirectory = undefined; clearSearch(true) }
+        else if (!priorityMode && (key === "tab" || key === "\t")) {
           const row = filtered[selected]
           if (row) mutate(options.cycleLifecycle ? () => options.cycleLifecycle!(sessionKey(row)) : undefined, row)
         } else if (priorityMode && (key === "alt-up" || key === "alt-down")) {
-          const row = filtered[selected]
+          const row = directories[selected]
           const eligible = priorityRows()
           if (row && options.adjustPriority && !mutating && loaded) {
             originalLifecycle.clear()
             filter()
-            mutate(() => options.adjustPriority!(sessionKey(row), key === "alt-up" ? "up" : "down", eligible))
+            mutate(() => options.adjustPriority!(row.directory, key === "alt-up" ? "up" : "down", eligible))
           }
         }
       }

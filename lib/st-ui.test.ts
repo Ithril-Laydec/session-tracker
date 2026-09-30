@@ -401,76 +401,93 @@ describe("st interaction", () => {
     await result
   })
 
-  test("p shows global live open conversations in priority order and adjusts the selection", async () => {
+  test("p groups every open-terminal conversation by exact directory across clients", async () => {
     const records = [
-      row("one", { live: true, priority: 1 }),
+      row("one", { priority: 1 }),
+      row("codex", { client: "codex", directory: "/projects/one/", lifecycle: "archived", priority: 1 }),
       row("other", { directory: "/other/project", live: true, priority: 5 }),
-      row("closed-terminal", { terminal: "closed", live: true, priority: 20 }),
-      row("outage", { live: false, priority: 20 }),
-      row("archived", { lifecycle: "archived", live: true, priority: 20 }),
-      row("stash", { lifecycle: "stashed", live: true, priority: 20 }),
+      row("closed-terminal", { directory: "/closed", terminal: "closed", priority: 20 }),
+      row("unknown-terminal", { directory: "/unknown", terminal: null, priority: 20 }),
+      row("stash", { directory: "/outage", lifecycle: "stashed", live: false, priority: 3 }),
     ]
     const changes: unknown[] = []
-    const app = harness(records, { adjustPriority: async (id, direction, visible) => {
-      changes.push([id, direction, visible.map((entry) => entry.sessionID)])
-      records.find((entry) => entry.sessionID === id)!.priority = 0
+    const app = harness(records, { adjustPriority: async (directory, direction, visible) => {
+      changes.push([directory, direction, visible.map((entry) => entry.sessionID)])
+      records.find((entry) => entry.directory === directory)!.priority = 0
     } })
     const result = runListingUI(app.options)
     await app.ready()
     app.keys.send("p")
-    await app.frame((frame) => frame.includes("Priority Mode") && frame.includes("2 sessions"))
+    await app.frame((frame) => frame.includes("Priority Mode") && frame.includes("3 directories"))
     expect(app.last).toMatch(/^> .*Title other/m)
-    expect(app.last).not.toContain("ACTIVITY")
-    expect(app.last).not.toContain("Title outage")
+    expect(app.last).toContain("2 conversations")
+    expect(app.last).toContain("Codex+OpenCode")
+    expect(app.last).toContain("Title stash")
+    expect(app.last).not.toContain("closed-terminal")
+    expect(app.last).not.toContain("unknown-terminal")
     app.keys.send("alt-down")
     await app.frame((frame) => app.loads === 2 && !frame.includes("saving…") && !frame.includes("loading…"))
-    expect(changes).toEqual([["other", "down", ["other", "one"]]])
+    expect(changes).toEqual([["/other/project", "down", ["other", "stash", "codex", "one"]]])
     expect(app.last).toMatch(/^> .*Title other/m)
     app.keys.send("enter")
     expect((await result)?.sessionID).toBe("other")
   })
 
-  test("Tab retains a priority row in place while Alt and r still apply the current priority rules", async () => {
-    const records = [row("one", { live: true, priority: 2 }), row("two", { live: true, priority: 1 })]
-    let loads = 0
-    const adjustments: unknown[] = []
-    const app = harness(records, {
-      load: async () => { loads++; return records.map((entry) => ({ ...entry })) },
-      cycleLifecycle: async (id) => {
-        const target = records.find((entry) => entry.sessionID === id)!
-        target.lifecycle = target.lifecycle === "open" ? "archived" : target.lifecycle === "archived" ? "stashed" : "open"
-      },
-      adjustPriority: async (id, direction, eligible) => {
-        adjustments.push([id, direction, eligible.map((entry) => entry.sessionID)])
-        records.find((entry) => entry.sessionID === id)!.priority = 0
-      },
-    })
+  test("priority groups ignore conversation mutations and drill down before opening a member", async () => {
+    const records = [
+      row("one", { priority: 5, updatedAt: 20 }),
+      row("two", { client: "codex", priority: 5, lifecycle: "archived", updatedAt: 10 }),
+      row("child", { directory: "/projects/one/child", priority: 3 }),
+      row("closed", { terminal: "closed" }),
+    ]
+    const changes: string[] = []
+    const app = harness(records, { cycleLifecycle: async (id) => { changes.push(id) } })
     const result = runListingUI(app.options)
     await app.ready()
     app.keys.send("p")
-    await app.frame((frame) => frame.includes("Priority Mode"))
-    const firstPriorityLine = app.last.split("\n").findIndex((line) => line.startsWith("> "))
-    for (const state of ["archived", "stash", "open"]) {
-      const before = loads
-      app.keys.send("tab")
-      await app.frame((frame) => loads > before && new RegExp(`^> .*\\b${state}\\b.*Title one`, "m").test(frame)
-        && !frame.includes("loading…") && !frame.includes("saving…"))
-      expect(app.last.split("\n")[firstPriorityLine]).toMatch(/^> .*Title one/)
-      expect(app.last.split("\n")[firstPriorityLine + 1]).toContain("Title two")
-      expect(app.last).toContain("2 sessions")
-    }
-    app.keys.send("alt-down")
-    await app.frame((frame) => /^> .*Title one/m.test(frame) && frame.indexOf("Title two") < frame.indexOf("Title one")
-      && !frame.includes("loading…") && !frame.includes("saving…"))
-    expect(adjustments).toEqual([["one", "down", ["one", "two"]]])
-    app.keys.send("tab")
-    await app.frame((frame) => /^> .*\barchived\b.*Title one/m.test(frame) && !frame.includes("loading…") && !frame.includes("saving…"))
-    expect(app.last).toContain("2 sessions")
-    app.keys.send("r")
-    await app.frame((frame) => frame.includes("1 session") && !frame.includes("Title one") && !frame.includes("loading…"))
+    await app.frame((frame) => frame.includes("2 directories"))
+    expect(app.last).not.toContain("toggle status")
+    expect(app.last).not.toContain("open here")
+    app.keys.send("tab", "o", "enter")
+    await app.frame((frame) => !frame.includes("Priority Mode") && frame.includes("2 sessions"))
+    expect(app.exited).toBe(0)
+    expect(changes).toEqual([])
+    expect(app.last).toContain("Title one")
     expect(app.last).toContain("Title two")
-    app.keys.send("q")
-    await result
+    expect(app.last).not.toContain("Title child")
+    expect(app.last).not.toContain("Title closed")
+    app.keys.send("escape")
+    await app.frame((frame) => frame.includes("Priority Mode") && /^> .*2 conversations/m.test(frame))
+    app.keys.send("enter", "down", "enter")
+    expect(await result).toEqual({ sessionID: "two", client: "codex", directory: "/projects/one" })
+  })
+
+  test("directory selection survives reordered refreshes and explicit r", async () => {
+    const app = harness([row("one", { directory: "/first", priority: 9 }), row("two", { directory: "/second", priority: 7 })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("p", "down")
+    await app.frame((frame) => /^> .*Title two/m.test(frame))
+    app.replace([row("replacement", { directory: "/second", priority: 10 }), row("one", { directory: "/first", priority: 9 })])
+    await app.frame((frame) => /^> .*Title replacement/m.test(frame) && !frame.includes("loading…"))
+    app.keys.send("r")
+    await app.frame((frame) => app.loads === 3 && /^> .*Title replacement/m.test(frame) && !frame.includes("loading…"))
+    app.keys.send("enter")
+    expect((await result)?.sessionID).toBe("replacement")
+  })
+
+  test("priority groups scroll to the selected directory within the terminal height", async () => {
+    const records = Array.from({ length: 20 }, (_, index) => row(String(index), { directory: `/projects/${String(index).padStart(2, "0")}`, priority: 20 - index }))
+    const app = harness(records)
+    app.options.terminal.rows = () => 9
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("p", "end")
+    await app.frame((frame) => /^> .*Title 19/m.test(frame))
+    expect(app.last.split("\n").length).toBeLessThanOrEqual(9)
+    expect(app.last).toContain("20 directories")
+    app.keys.send("enter")
+    expect((await result)?.sessionID).toBe("19")
   })
 
   test("mutation failures remain visible and retry works without leaving the selector", async () => {
@@ -488,25 +505,31 @@ describe("st interaction", () => {
     expect(await result).toBeNull()
   })
 
-  test("priority changes after searching use the whole eligible global ordering", async () => {
+  test("directory search sees all member titles and clients and mutations use every eligible group", async () => {
     const records = [
-      row("first", { live: true, priority: 3, directory: "/other/project" }),
-      row("match", { live: true, priority: 2 }),
-      row("last", { live: true, priority: 1 }),
-      row("outage", { live: false, priority: 9 }),
+      row("first", { priority: 3, directory: "/other/project" }),
+      row("match", { priority: 2, title: "Hidden matching title" }),
+      row("last", { priority: 2, client: "codex", lifecycle: "archived" }),
+      row("outage", { live: false, priority: 9, directory: "/outage" }),
+      row("closed", { terminal: "closed", directory: "/closed" }),
     ]
     const changes: unknown[] = []
-    const app = harness(records, { adjustPriority: async (id, direction, eligible) => {
-      changes.push([id, direction, eligible.map((entry) => entry.sessionID)])
+    const app = harness(records, { adjustPriority: async (directory, direction, eligible) => {
+      changes.push([directory, direction, eligible.map((entry) => entry.sessionID)])
     } })
     const result = runListingUI(app.options)
     await app.ready()
-    app.keys.send("p", "/", "match", "enter")
-    await app.frame((frame) => frame.includes("Filter: match") && frame.includes("1 of 3 sessions"))
+    app.keys.send("p", "/", "matching codex", "enter")
+    await app.frame((frame) => frame.includes("Filter: matching codex") && frame.includes("1 of 3 directories"))
+    expect(app.last).toContain("2 conversations")
     app.keys.send("alt-up")
     await app.frame((frame) => app.loads === 2 && !frame.includes("saving…") && !frame.includes("loading…"))
-    expect(changes).toEqual([["match", "up", ["first", "match", "last"]]])
-    expect(app.last).toContain("Filter: match")
+    expect(changes).toEqual([["/projects/one", "up", ["outage", "first", "last", "match"]]])
+    expect(app.last).toContain("Filter: matching codex")
+    app.keys.send("enter")
+    await app.frame((frame) => frame.includes("2 sessions") && !frame.includes("Priority Mode"))
+    expect(app.last).toContain("Title last")
+    expect(app.last).toContain("Hidden matching title")
     app.keys.send("q")
     await result
   })

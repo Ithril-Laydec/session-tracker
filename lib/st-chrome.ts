@@ -53,7 +53,7 @@ function bindings(values: readonly Binding[], width: number): string[] {
 }
 
 function priorityBanner(width: number): string[] {
-  const title: Span[] = [{ text: "── ", style: "2" }, { text: "Priority Mode", style: "1;33" }]
+  const title: Span[] = [{ text: "── ", style: "2" }, { text: "Priority Mode · directories", style: "1;33" }]
   const full: Span[] = [...title, { text: " (Alt+j/k to reorder, p/Esc to exit) ──", style: "2" }]
   if (measure(full) <= width) return [styledLine(full, width)]
   return [styledLine(title, width), ...bindings([["Alt+j/k", "reorder"], ["p/Esc", "exit"]], width)]
@@ -62,12 +62,14 @@ function priorityBanner(width: number): string[] {
 /** Legacy selector chrome, with complete bindings wrapped to the available terminal columns. */
 export function renderChrome(options: ChromeOptions): string[] {
   const width = columns(options.width)
-  const header: Span[] = options.scope
+  const header: Span[] = options.priorityMode ? [{ text: "Directories with open terminals", style: "1" }] : options.scope
     ? [{ text: "Sessions for ", style: "1" }, { text: compactPath(options.scope), style: "1;36" }]
     : [{ text: "All sessions", style: "1" }]
   const shortcuts: readonly Binding[] = options.searching
     ? [["Enter", "select"], ["Esc", "clear"], ["↑↓", "navigate"], ["Ctrl+C", "quit"]]
-    : [["↑↓", "navigate"], ["Tab", "toggle status"], ["Enter", "open"], ["o", "open here"],
+    : options.priorityMode
+      ? [["↑↓", "navigate"], ["Enter", "open/select conversation"], ["/", "search"], ["r", "refresh"], ["q", "quit"]]
+      : [["↑↓", "navigate"], ["Tab", "toggle status"], ["Enter", "open"], ["o", "open here"],
       ["a", "all/current"], ["p", "priority"], ["/", "search"], ["r", "refresh"], ["q", "quit"]]
   const lines = [styledLine(header, width), ...bindings(shortcuts, width)]
   if (options.priorityMode) lines.push(...priorityBanner(width))
@@ -83,11 +85,12 @@ export function renderChrome(options: ChromeOptions): string[] {
 
 const countValue = (count: number) => Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0
 
-export function renderCount(total: number, filtered: number, search: boolean, width: number, status?: string): string {
+export function renderCount(total: number, filtered: number, search: boolean, width: number, status?: string, unit: "session" | "directory" = "session"): string {
   total = countValue(total)
   filtered = countValue(filtered)
   const count = search && filtered < total ? `${filtered} of ${total}` : String(total)
-  const text = `${count} session${total === 1 ? "" : "s"}${status ? ` · ${status}` : ""}`
+  const label = unit === "directory" ? total === 1 ? "directory" : "directories" : total === 1 ? "session" : "sessions"
+  const text = `${count} ${label}${status ? ` · ${status}` : ""}`
   return styledLine([{ text, style: "2" }], width)
 }
 

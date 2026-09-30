@@ -34,7 +34,7 @@ async function fixture(rows: ListingRow[], snapshots: DesktopSnapshot[]) {
   database.exec("CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, metadata TEXT, time_archived INTEGER, time_updated INTEGER)")
   const insert = database.query("INSERT INTO session VALUES (?,NULL,?,?,?,?,?)")
   for (const row of rows.filter((row) => clientOf(row) === "opencode")) insert.run(row.sessionID, row.directory, row.title, JSON.stringify({ [METADATA_KEY]: {
-    schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority,
+    schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority, directoryPriority: row.directoryPriority,
   } }), null, row.updatedAt)
   database.close()
   let codexDatabasePath: string | undefined
@@ -48,7 +48,7 @@ async function fixture(rows: ListingRow[], snapshots: DesktopSnapshot[]) {
       codex.query("INSERT INTO threads VALUES (?,?,?,'cli',?,?)").run(row.sessionID, row.directory, row.title, row.lifecycle === "archived" ? 1 : 0, row.updatedAt / 1000)
       codex.query("INSERT INTO thread_attachments VALUES (?,?,?,?,?)").run(row.sessionID, row.sessionID, CODEX_ATTACHMENT_TYPE, "1:fixture", JSON.stringify({
         journalVersion: 1, sessionID: row.sessionID, revision: 1,
-        state: { schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority },
+        state: { schemaVersion: 1, sessionID: row.sessionID, lifecycle: row.lifecycle, terminal: row.terminal, priority: row.priority, directoryPriority: row.directoryPriority },
       }))
     }
     codex.close()
@@ -186,4 +186,20 @@ test("focusing OpenCode does not exclude Codex with the same native ID", async (
   expect(await jumpCandidate(setup)).toEqual({ client: "codex", sessionID: "same", workspace: 4, monitor: "DP-1", x11_window: 1120 })
   observation.codexDatabasePath = "/another-home/state_5.sqlite"
   expect(await jumpCandidate(setup)).toBeUndefined()
+})
+
+test("Mod+p inherits the directory preference across clients and history without changing activity precedence", async () => {
+  const anchor: ListingRow = { ...row("history", null, 50), directory: "/idea", lifecycle: "archived", terminal: "closed",
+    directoryPriority: { directory: "/idea", revision: 2, value: 10 } }
+  const active: ListingRow = { ...row("codex-new", "stopped", 0, 100), client: "codex", directory: "/idea" }
+  const rival: ListingRow = { ...row("rival", "stopped", 8, 1), directory: "/another-idea" }
+  const codex = snapshot(active.sessionID, 20, "stopped")
+  codex.observation.client = "codex"
+  const setup = await fixture([anchor, active, rival], [codex, snapshot("rival", 10, "stopped")])
+  expect((await jumpCandidate(setup))?.sessionID).toBe("codex-new")
+  const asking = await fixture([anchor, active, rival], [codex, snapshot("rival", 10, "asking")])
+  expect((await jumpCandidate(asking))?.sessionID).toBe("rival")
+  const lowered = await fixture([{ ...anchor, directoryPriority: { directory: "/idea", revision: 3, value: 0 } }, active, rival],
+    [codex, snapshot("rival", 10, "stopped")])
+  expect((await jumpCandidate(lowered))?.sessionID).toBe("rival")
 })

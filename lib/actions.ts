@@ -5,6 +5,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { dirname, isAbsolute, join, parse, relative } from "node:path"
 import { METADATA_KEY, readStoredState, record, type Lifecycle, type StoredTrackerState } from "./model"
 import { planPriorityMove } from "./priority-order"
+import { isDirectoryPriority, sameDirectoryPriority, type DirectoryPriority } from "./directory-priority"
 
 interface SessionRow { id: string; parent_id: string | null; directory: string; title: string; metadata: string | null; time_archived: number | null }
 const lifecycleCycle: Record<Lifecycle, Lifecycle> = { open: "archived", archived: "stashed", stashed: "open" }
@@ -57,32 +58,47 @@ export function setPriority(databasePath: string, sessionID: string, priority: n
 
 export interface PriorityRow { sessionID: string; priority: number }
 
-export interface PriorityUpdate extends PriorityRow { expectedPriority?: number }
+export interface PriorityUpdate extends PriorityRow {
+  expectedPriority?: number
+  directoryPriority?: DirectoryPriority
+  expectedDirectoryPriority?: DirectoryPriority | null
+}
 
 /** Idempotent replay of one client's part of a durable cross-client ordering intent. */
 export function setPriorities(databasePath: string, updates: readonly PriorityUpdate[]): void {
   if (!updates.length) return
   if (new Set(updates.map((row) => row.sessionID)).size !== updates.length
     || updates.some((row) => !Number.isSafeInteger(row.priority) || row.priority < 0
-      || (row.expectedPriority !== undefined && (!Number.isSafeInteger(row.expectedPriority) || row.expectedPriority < 0)))) {
+      || (row.expectedPriority !== undefined && (!Number.isSafeInteger(row.expectedPriority) || row.expectedPriority < 0))
+      || (row.directoryPriority !== undefined && (!isDirectoryPriority(row.directoryPriority) || row.directoryPriority.value !== row.priority))
+      || (row.expectedDirectoryPriority !== undefined && row.expectedDirectoryPriority !== null && !isDirectoryPriority(row.expectedDirectoryPriority)))) {
     throw new Error("Lista de prioridades inválida")
   }
   transaction(databasePath, (db) => {
     const entries = updates.map((update) => {
       const entry = session(db, update.sessionID)
       const previous = entry.state.priority ?? 0
-      if (update.expectedPriority !== undefined && previous !== update.expectedPriority && previous !== update.priority) {
+      const expectedStamp = update.expectedDirectoryPriority === undefined
+        || sameDirectoryPriority(entry.state.directoryPriority, update.expectedDirectoryPriority)
+      const expected = (update.expectedPriority === undefined || previous === update.expectedPriority) && expectedStamp
+      const committed = previous === update.priority && (update.directoryPriority === undefined
+        ? expectedStamp : sameDirectoryPriority(entry.state.directoryPriority, update.directoryPriority))
+      if (!expected && !committed) {
         throw new Error("Las prioridades cambiaron fuera de st; no se ha sobrescrito el nuevo orden")
       }
       return { entry, update }
     })
     for (const { entry, update } of entries) {
-      if ((entry.state.priority ?? 0) !== update.priority) save(db, entry, { ...entry.state, priority: update.priority })
+      if ((entry.state.priority ?? 0) !== update.priority
+        || (update.directoryPriority !== undefined && !sameDirectoryPriority(entry.state.directoryPriority, update.directoryPriority))) {
+        save(db, entry, { ...entry.state, priority: update.priority,
+          ...(update.directoryPriority === undefined ? {} : { directoryPriority: update.directoryPriority }) })
+      }
     }
   })
 }
 
-/** Share st's ordering rules, including numeric adjustment past the first/last row. */
+/** Legacy session ordering; the combined selector groups directories in priorities.ts. */
 export function adjustPriority(databasePath: string, sessionID: string, direction: "up" | "down", rows: readonly PriorityRow[]): void {
   if (direction !== "up" && direction !== "down") throw new Error("Dirección de prioridad inválida")
   transaction(databasePath, (db) => {

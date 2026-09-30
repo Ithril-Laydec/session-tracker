@@ -207,6 +207,69 @@ test("priority batch validates every row before changing anything and accepts id
   } finally { f.db.close() }
 })
 
+test("directory preferences persist through native attachments, including zero, without changing activity", async () => {
+  const f = fixture()
+  try {
+    f.root("a"); f.attachment("a", journal("a", 1, {
+      lifecycle: "stashed", terminal: "open", priority: 7, future: "keep", recovery: { placement: { slot: 3 } },
+    }))
+    const before = f.db.query("SELECT * FROM threads").all()
+    const directoryPriority = { directory: "/project", revision: 1, value: 0 }
+    const updates = [{ sessionID: "a", priority: 0, expectedPriority: 7, directoryPriority, expectedDirectoryPriority: null }]
+    const options = { codexHome: f.home, openRpc: f.openRpc }
+    await setCodexPriorities(f.path, updates, options)
+    await setCodexPriorities(f.path, updates, options)
+    expect(readCodexRawState(f.path, "a")).toMatchObject({
+      lifecycle: "stashed", terminal: "open", priority: 0, future: "keep", directoryPriority, recovery: { placement: { slot: 3 } },
+    })
+    expect(listCodexRootSessions(f.path)[0]!.directoryPriority).toEqual(directoryPriority)
+    expect(f.calls.filter((call) => call === "thread/attachment/add")).toHaveLength(1)
+    await updateCodexState({ databasePath: f.path, sessionID: "a", ...options,
+      update: () => ({ lifecycle: "open", terminal: "closed" }) })
+    expect(readCodexState(f.path, "a")).toMatchObject({ lifecycle: "open", terminal: "closed", directoryPriority })
+    expect(f.db.query("SELECT * FROM threads").all()).toEqual(before)
+  } finally { f.db.close() }
+})
+
+test("directory preference CAS detects a changed revision before any batch RPC even with equal numeric priority", async () => {
+  const f = fixture()
+  try {
+    f.root("a"); f.root("b")
+    const old = { directory: "/project", revision: 1, value: 5 }
+    const latest = { ...old, revision: 2 }
+    f.attachment("a", journal("a", 1, { priority: 5, directoryPriority: latest }))
+    const options = { codexHome: f.home, openRpc: f.openRpc }
+    await expect(setCodexPriorities(f.path, [
+      { sessionID: "b", priority: 8, expectedPriority: 0 },
+      { sessionID: "a", priority: 5, expectedPriority: 0, directoryPriority: old, expectedDirectoryPriority: null },
+    ], options)).rejects.toThrow("cambió")
+    expect(f.opens).toBe(0)
+    expect(readCodexState(f.path, "b")).toBeUndefined()
+    expect(readCodexState(f.path, "a")!.directoryPriority).toEqual(latest)
+    const lowered = { ...latest, revision: 3, value: 0 }
+    await setCodexPriorities(f.path, [{ sessionID: "a", priority: 0, expectedPriority: 5,
+      directoryPriority: lowered, expectedDirectoryPriority: latest }], options)
+    expect(readCodexState(f.path, "a")).toMatchObject({ priority: 0, directoryPriority: lowered })
+  } finally { f.db.close() }
+})
+
+test("Codex rejects invalid directory and expected priorities before opening RPC", async () => {
+  const f = fixture()
+  try {
+    f.root("a")
+    const valid = { directory: "/project", revision: 1, value: 0 }
+    const options = { codexHome: f.home, openRpc: f.openRpc }
+    for (const directoryPriority of [{ ...valid, revision: 0 }, { ...valid, directory: "relative" }, { ...valid, value: 1 }]) {
+      await expect(setCodexPriorities(f.path, [{ sessionID: "a", priority: 0, directoryPriority }], options)).rejects.toThrow("inválidas")
+    }
+    await expect(setCodexPriorities(f.path, [{ sessionID: "a", priority: 0, directoryPriority: valid,
+      expectedDirectoryPriority: { ...valid, revision: 0 } }], options)).rejects.toThrow("inválidas")
+    await expect(setCodexPriorities(f.path, [{ sessionID: "a", priority: 0, expectedPriority: -1 }], options)).rejects.toThrow("inválidas")
+    expect(f.opens).toBe(0)
+    expect(readCodexState(f.path, "a")).toBeUndefined()
+  } finally { f.db.close() }
+})
+
 test("recovery includes every terminal-open root regardless of organization and binds its source paths", () => {
   const f = fixture()
   try {

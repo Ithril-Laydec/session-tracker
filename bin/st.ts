@@ -40,7 +40,7 @@ Opciones:
 
 Teclas: ↑/↓ o j/k · g/G primero/último · / buscar palabras · Esc limpiar búsqueda
         Enter termina la búsqueda; fuera de ella abre directamente
-        Tab cambia organización · p prioridades · Alt+↑/↓ o Alt+k/j reordena
+        Tab cambia organización · p prioridades por directorio · Alt+↑/↓ o Alt+k/j reordena
         a todos/actual · r refrescar · o trasladar y abrir aquí · q o Ctrl+C salir
 
 Organización: open → archived → stash → open. Terminal: ● abierta / ○ cerrada.
@@ -48,6 +48,7 @@ Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
 En los listados, A es actividad y T es terminal; una celda vacía indica estado desconocido.
 Incluye el historial nativo; terminal vacía indica que no hay intención de terminal guardada.
 Tab y prioridades guardan los estados en el adaptador de cada cliente.
+En p hay una fila por directorio con terminales abiertas; Enter abre o permite elegir conversación.
 La columna CLIENT identifica el cliente que se abrirá. Trasladar con o sólo está disponible en OpenCode.
 Los listados --list/--json son de sólo lectura.
 `
@@ -180,15 +181,22 @@ export async function main(args: string[]): Promise<void> {
   const options = parseOptions(args, cwd)
   const ports = options.runtimeDirectory ? createDesktopPorts(options.runtimeDirectory) : undefined
   const priorityPaths = { databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal }
-  const sourceErrors = new Map<string, string>()
-  const loadRaw = () => {
-    sourceErrors.clear()
-    if (options.codexError) sourceErrors.set("codex", options.codexError)
-    return loadListing({ databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath,
-      includeCodex: options.includeCodex, runtimeDirectory: options.runtimeDirectory, ports,
-      onSourceError: (client, error) => { sourceErrors.set(client, error instanceof Error ? error.message : String(error)) } })
+  let sourceErrors = new Map<string, string>()
+  const describeErrors = (errors: ReadonlyMap<string, string>) => [...errors].map(([client, error]) => `${client}: ${error}`).join(" · ")
+  const loadRaw = async (strict = false) => {
+    // A desktop refresh may overlap a mutation's fresh catalog read. Its errors
+    // must never clear the errors used to authorize that mutation.
+    const errors = new Map<string, string>()
+    if (options.codexError) errors.set("codex", options.codexError)
+    try {
+      const rows = await loadListing({ databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath,
+        includeCodex: options.includeCodex, runtimeDirectory: options.runtimeDirectory, ports,
+        onSourceError: (client, error) => { errors.set(client, error instanceof Error ? error.message : String(error)) } })
+      if (strict && errors.size) throw new Error(`No se pueden cambiar prioridades con un catálogo incompleto: ${describeErrors(errors)}`)
+      return rows
+    } finally { sourceErrors = errors }
   }
-  const sourceWarning = () => [...sourceErrors].map(([client, error]) => `${client}: ${error}`).join(" · ")
+  const sourceWarning = () => describeErrors(sourceErrors)
   const load = async () => projectPriorityIntent(await loadRaw(), priorityPaths)
   const activity = createActivityReader(options.databasePath, options.codexDatabasePath)
   if (options.list || options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
@@ -223,8 +231,8 @@ export async function main(args: string[]): Promise<void> {
       if (clientOf(reference) === "codex") await cycleCodexLifecycle(options.codexDatabasePath!, reference.sessionID)
       else cycleLifecycle(options.databasePath, reference.sessionID)
     }),
-    async adjustPriority(key, direction, rows) {
-      await mutate(() => changePriorityOrder({ ...priorityPaths, key, direction, expected: rows, load: loadRaw }))
+    async adjustPriority(directory, direction, rows) {
+      await mutate(() => changePriorityOrder({ ...priorityPaths, directory, direction, expected: rows, load: () => loadRaw(true) }))
     },
     ...io,
     subscribe(refresh) {

@@ -5,6 +5,7 @@ import { defaultCodexDatabasePath } from "./codex/paths"
 import { parseSnapshot, type DesktopPorts, type ProcessIdentity } from "./desktop"
 import { loadListing, type ListingRow } from "./listing"
 import { projectPriorityIntent } from "./priorities"
+import { projectDirectoryPriorities } from "./directory-priority"
 
 export interface JumpCandidate extends SessionRef {
   workspace: number
@@ -87,7 +88,7 @@ export async function jumpCandidate(options: {
   const loaded = await loadListing({ ...options, ports })
   const rows = options.priorityJournal ? projectPriorityIntent(loaded, {
     databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal,
-  }) : loaded
+  }) : projectDirectoryPriorities(loaded)
   if (!rows.length) return
   const sessions = new Map(rows.map((row) => [sessionKey(row), row]))
   const codexDatabasePath = options.codexDatabasePath ?? (rows.some((row) => clientOf(row) === "codex") ? defaultCodexDatabasePath() : undefined)

@@ -85,6 +85,7 @@ metadata:
     "lifecycle": "open",
     "terminal": "open",
     "priority": 0,
+    "directoryPriority": { "directory": "/projects/idea", "revision": 1, "value": 0 },
     "recovery": {
       "profile": "personal",
       "placement": { "slot": 3, "output": "HDMI-A-0", "monitorIndex": 0 }
@@ -95,7 +96,8 @@ metadata:
 
 `sessionID` evita heredar una terminal abierta al crear un fork: OpenCode copia
 metadata. Se rechazan esquemas desconocidos en vez de sobrescribirlos. `priority`
-es opcional y vale cero por defecto. `terminal` puede estar ausente cuando `st`
+es el valor numérico local, opcional y cero por defecto; `directoryPriority` es
+la preferencia compartida descrita abajo. `terminal` puede estar ausente cuando `st`
 organiza una conversación que todavía no ha abierto el plugin; eso se muestra
 como una celda vacía, sin inventar un cierre. El ciclo de organización no toca ese campo.
 Las consultas y publicaciones no escriben metadata. Los cambios de `st` en
@@ -197,13 +199,35 @@ El lector respeta `CODEX_HOME`, `CODEX_SQLITE_HOME` y `sqlite_home` de la config
 La implementación actual lee `state_5.sqlite`; un cambio de esquema o de API
 de Codex exige revisar el adaptador.
 
-Las prioridades se ordenan conjuntamente entre clientes. Un bloqueo y un pequeño
+La prioridad pertenece al **directorio exacto**, compartida por todas sus
+conversaciones de OpenCode y Codex. Subdirectorios y worktrees hermanos son
+independientes; se normalizan segmentos y barras finales, sin resolver symlinks
+ni agrupar por raíz Git. El catálogo completo aporta la preferencia antes de
+filtrar por estado o terminal, de modo que archivar una conversación no la pierde
+y una conversación nueva la hereda al leer, sin hooks ni escrituras adicionales.
+
+`directoryPriority` contiene `{directory, revision, value}` en la metadata nativa
+de una conversación representante por cliente. Gana la revisión más reciente,
+incluso cuando el valor es cero: una conversación antigua no puede resucitar una
+prioridad rebajada. Mientras no exista preferencia de directorio, se toma el máximo
+de las prioridades antiguas de esa carpeta como migración de lectura. El primer
+ajuste guarda la preferencia explícita. No se reescribe todo el histórico con cada
+tecla; las demás conversaciones muestran el valor compartido. Borrar todas las
+conversaciones que guardan la preferencia la elimina; archivar o stash la conserva.
+Al trasladar una conversación se conserva la prioridad de su carpeta anterior
+mientras queden otras conversaciones en ella.
+
+Un bloqueo y un pequeño
 archivo de intención en `$XDG_STATE_HOME/session-tracker/priority-intent.json`
 (por defecto `~/.local/state/session-tracker/`) permiten recuperar una escritura
 interrumpida entre sus almacenes nativos. Sólo contiene los cambios de prioridad,
 no conversaciones. Las lecturas proyectan el orden completo pendiente sin escribir;
 abrir `st` interactivo o cambiar prioridades completa la operación y elimina ese
-archivo. Cada prioridad final sigue guardada en el cliente correspondiente.
+archivo. La versión 2 del archivo guarda número y revisión de directorio y evita
+que un `st` antiguo aplique una operación incompleta; también se recuperan
+intenciones pendientes de la versión 1. Cierra y vuelve a abrir `st` tras actualizar.
+Los valores finales permanecen en las DB nativas. Si un catálogo configurado no
+puede leerse, se rechaza la modificación para no ignorar preferencias más recientes.
 
 ### Posición para recuperación manual
 
@@ -440,14 +464,16 @@ Teclas:
   Actualiza estado y color en el sitio, conservando la posición y los separadores
   aunque lleguen notificaciones del cambio. `r` o cambiar de vista vuelve a agrupar
   por los estados actuales.
-- `p`: prioridades globales de conversaciones `open`, con terminal abierta y
-  proceso vivo. `Alt+j/k` o `Alt+↓/↑` mueve la seleccionada un puesto, resolviendo
-  empates. Si ya es la primera, cada subida aumenta su prioridad en uno, sin
-  limitarla al número de conversaciones: puede tener 10 aunque sólo haya cinco,
-  y una conversación que vuelva con prioridad 8 quedará debajo. Reordenar otras
-  filas conserva esos niveles; no se renumera toda la lista desde cero. Si ya
-  es la última, bajar reduce su prioridad hasta un mínimo de 0. `p` o `Esc`
-  vuelve al listado. La prioridad queda en metadata nativa de cada cliente.
+- `p`: prioridades globales con **una fila por directorio con terminales abiertas**,
+  incluyendo intenciones conservadas tras un apagón. Si sólo hay una conversación,
+  muestra su título; si hay varias, su número. Incluye ambos clientes sin excluir
+  por organización. `Alt+j/k` o `Alt+↓/↑` mueve el directorio un puesto, resolviendo
+  empates. En la primera fila, cada subida aumenta su prioridad en uno, sin límite
+  ligado al número de directorios: 10 seguirá por encima de otra carpeta con 8.
+  Reordenar otras filas conserva esos niveles; bajar la última reduce hasta 0.
+  `Enter` abre la conversación única o permite elegir entre las terminales abiertas
+  de ese directorio exacto; `Esc` vuelve al grupo. En la vista de directorios,
+  `Tab` y `o` no actúan sobre una conversación arbitraria. `p` o `Esc` sale del modo.
 - `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación.
 - `o`: en OpenCode, trasladar la asociación nativa al directorio actual y abrir allí. El
   destino debe ser un proyecto ya registrado en OpenCode. Si la conversación
@@ -492,7 +518,7 @@ abierta, ejecutar `source ~/.bash_aliases`.
 `system/i3/oc-jump-next.sh` usa `bin/jump.ts`, ambas DB nativas y los snapshots del tracker.
 Excluye la conversación enfocada y exige proceso del cliente, Kitty y ventana X11 vivos.
 Conserva la regla antigua confirmada: `asking → stopped → working → desconocido`,
-prioridad descendente dentro de cada grupo; entre paradas empatadas, actualización
+prioridad compartida del directorio descendente dentro de cada grupo; entre paradas empatadas, actualización
 más antigua y finalmente ID. No excluye por organización ni intención de terminal.
 Sin candidato muestra una notificación; un error de lectura se distingue de una
 lista vacía. El salto enfoca el monitor, sincroniza el slot lógico entre monitores

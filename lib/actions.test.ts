@@ -85,6 +85,52 @@ test("priority batch replay accepts already-committed ranks and rejects conflict
   expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(8)
 })
 
+test("directory priority writes an explicit zero, replays idempotently and preserves native metadata", async () => {
+  const { path } = await fixture()
+  cycleLifecycle(path, "ses_a")
+  const directoryPriority = { directory: "/source", revision: 1, value: 0 }
+  const updates = [{ sessionID: "ses_a", priority: 0, expectedPriority: 0, directoryPriority, expectedDirectoryPriority: null }]
+  setPriorities(path, updates)
+  setPriorities(path, updates)
+  expect(metadata(path, "ses_a")).toEqual({ other: { setting: true }, [METADATA_KEY]: {
+    schemaVersion: 1, sessionID: "ses_a", lifecycle: "archived", terminal: "open", priority: 0,
+    future: "preserved", directoryPriority,
+  } })
+  expect(listRootSessions(path).find((row) => row.sessionID === "ses_a")!.directoryPriority).toEqual(directoryPriority)
+  const db = new Database(path, { readonly: true })
+  try { expect(db.query("SELECT time_updated,time_archived FROM session WHERE id='ses_a'").get()).toEqual({ time_updated: 1234, time_archived: null }) }
+  finally { db.close() }
+})
+
+test("directory preference CAS rejects a newer revision even when its value is unchanged, atomically", async () => {
+  const { path } = await fixture()
+  const old = { directory: "/source", revision: 1, value: 5 }
+  setPriorities(path, [{ sessionID: "ses_a", priority: 5, directoryPriority: old, expectedDirectoryPriority: null }])
+  const latest = { ...old, revision: 2 }
+  setPriorities(path, [{ sessionID: "ses_a", priority: 5, directoryPriority: latest, expectedDirectoryPriority: old }])
+  expect(() => setPriorities(path, [
+    { sessionID: "ses_b", priority: 8, expectedPriority: 0 },
+    { sessionID: "ses_a", priority: 5, expectedPriority: 0, directoryPriority: old, expectedDirectoryPriority: null },
+  ])).toThrow("fuera de st")
+  expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(0)
+  expect(metadata(path, "ses_a")[METADATA_KEY].directoryPriority).toEqual(latest)
+  const lowered = { ...latest, revision: 3, value: 0 }
+  setPriorities(path, [{ sessionID: "ses_a", priority: 0, expectedPriority: 5, directoryPriority: lowered, expectedDirectoryPriority: latest }])
+  expect(metadata(path, "ses_a")[METADATA_KEY]).toMatchObject({ priority: 0, directoryPriority: lowered })
+})
+
+test("directory batch refuses invalid stamps, inconsistent target values and malformed expected stamps", async () => {
+  const { path } = await fixture()
+  const before = metadata(path, "ses_a")
+  const valid = { directory: "/source", revision: 1, value: 0 }
+  for (const directoryPriority of [{ ...valid, revision: 0 }, { ...valid, directory: "relative" }, { ...valid, value: 1 }]) {
+    expect(() => setPriorities(path, [{ sessionID: "ses_a", priority: 0, directoryPriority }])).toThrow("inválida")
+  }
+  expect(() => setPriorities(path, [{ sessionID: "ses_a", priority: 0, directoryPriority: valid,
+    expectedDirectoryPriority: { ...valid, revision: 0 } }])).toThrow("inválida")
+  expect(metadata(path, "ses_a")).toEqual(before)
+})
+
 test("fork mutations discard inherited terminal, priority and private namespace fields", async () => {
   const { path } = await fixture()
   cycleLifecycle(path, "ses_fork")

@@ -22,6 +22,9 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
     if mutations:
         second = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_second", "lifecycle": "open", "terminal": "open"}})
         db.execute("INSERT INTO session VALUES(?,NULL,?,?,?,NULL,90)", ("ses_second", root, "Other active conversation", second))
+        single = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_single", "lifecycle": "open", "terminal": "open"}})
+        os.mkdir(os.path.join(root, "single"))
+        db.execute("INSERT INTO session VALUES(?,NULL,?,?,?,NULL,80)", ("ses_single", os.path.join(root, "single"), "Single conversation", single))
     db.commit()
     db.close()
     before = open(path, "rb").read()
@@ -92,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
                 rows.append(line)
         return rows
     try:
-        count = 3 if mutations else 2
+        count = 4 if mutations else 2
         screen = wait_for(lambda text: len(conversation_rows(text)) == count and "Le" in conversation_rows(text)[1]
             and "loading" not in text.lower())
         assert "Hidden child" not in screen, screen
@@ -108,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
         assert conversation_rows(screen)[0][2] == ("■" if mutations else " "), screen
         assert conversation_rows(screen)[0][4] == "●", screen
         assert "open" in screen, screen
-        assert ("3 sessions" if mutations else "2 sessions") in screen, screen
+        assert ("4 sessions" if mutations else "2 sessions") in screen, screen
         initial_screen = lines
         if columns == 40 and not mutations:
             # Real SIGWINCH must rebuild the table without losing the selected ID.
@@ -138,24 +141,33 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
                     and stored("ses_legacy").get("lifecycle") == lifecycle and re.search(r"^> .*\b" + label + r"\b", text, re.M))
                 assert "terminal" not in stored("ses_legacy"), "Tab invented a closed terminal"
             os.write(master, b"p")
-            wait_for(lambda text: "Priority Mode" in text and "Other active conversation" in text)
+            wait_for(lambda text: "Priority Mode" in text and "2 conversations" in text and "Single conversation" in text
+                and "2 directories" in text)
             os.write(master, b"\x1bj")
-            wait_for(lambda text: stored("ses_second").get("priority", 0) > stored("ses_main").get("priority", 0)
-                and "saving" not in text and "loading" not in text and "Other active conversation" in text and "Main conversation" in text
-                and text.index("Other active conversation") < text.index("Main conversation"))
+            wait_for(lambda text: stored("ses_single").get("priority", 0) > stored("ses_main").get("priority", 0)
+                and "saving" not in text and "loading" not in text and "Single conversation" in text and "2 conversations" in text
+                and text.index("Single conversation") < text.index("2 conversations"))
             os.write(master, b"/main\r")
             wait_for(lambda text: "Filter: main" in text)
             os.write(master, b"\x1bk")
-            wait_for(lambda text: stored("ses_main").get("priority", 0) > stored("ses_second").get("priority", 0)
-                and "saving" not in text and "loading" not in text and re.search(r"^> .*\s1\s+—\s+Main conversation", text, re.M))
+            wait_for(lambda text: stored("ses_main").get("priority", 0) > stored("ses_single").get("priority", 0)
+                and "saving" not in text and "loading" not in text and re.search(r"^>\s+1\s+2 conversations", text, re.M))
             # Raising the first row keeps increasing its stored value, even
-            # with only two active conversations and a filtered priority view.
+            # with only two directories and a filtered priority view.
             for priority in range(2, 11):
                 os.write(master, b"\x1bk")
                 wait_for(lambda text: stored("ses_main").get("priority", 0) == priority
                     and "saving" not in text and "loading" not in text
-                    and re.search(r"^> .*\s" + str(priority) + r"\s+—\s+Main conversation", text, re.M))
-            assert stored("ses_second").get("priority", 0) == 0
+                    and re.search(r"^>\s+" + str(priority) + r"\s+2 conversations", text, re.M))
+            assert stored("ses_main")["directoryPriority"]["value"] == 10
+            assert stored("ses_single").get("priority", 0) == 0
+            # Enter on a group opens its exact terminal-open conversations;
+            # the legacy row has unknown terminal intent and must stay out.
+            os.write(master, b"\r")
+            wait_for(lambda text: "Priority Mode" not in text and "Main conversation" in text and "Other active conversation" in text)
+            assert "Legacy conversation" not in frame() and "Single conversation" not in frame()
+            os.write(master, b"\x1b")
+            wait_for(lambda text: "Priority Mode" in text and "2 conversations" in text)
             os.write(master, b"p/legacy\r")
             wait_for(lambda text: "Filter: legacy" in text)
         os.write(master, b"\r")

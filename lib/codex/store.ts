@@ -7,6 +7,7 @@ import { withFileLock } from "../file-lock"
 import { METADATA_KEY, readStoredState, record, type Lifecycle, type StoredTrackerState } from "../model"
 import { codexHome as defaultHome, defaultCodexDatabasePath } from "./paths"
 import { openCodexRpc, type CodexRpc, type CodexRpcOptions } from "./rpc"
+import { isDirectoryPriority, sameDirectoryPriority, type DirectoryPriority } from "../directory-priority"
 
 export const CODEX_ATTACHMENT_TYPE = METADATA_KEY
 interface Attachment { id: string; identityKey: string; payload: unknown }
@@ -203,13 +204,24 @@ export async function setCodexPriority(databasePath: string, sessionID: string, 
   await updateCodexState({ databasePath, sessionID, update: () => ({ priority }) })
 }
 
-export interface CodexPriorityUpdate { sessionID: string; priority: number; expectedPriority?: number }
+export interface CodexPriorityUpdate {
+  sessionID: string
+  priority: number
+  expectedPriority?: number
+  directoryPriority?: DirectoryPriority
+  expectedDirectoryPriority?: DirectoryPriority | null
+}
 /** The caller journals cross-client ordering; replay accepts both the expected and committed value. */
 export async function setCodexPriorities(databasePath: string, updates: readonly CodexPriorityUpdate[], options: {
   codexHome?: string; openRpc?: (options: CodexRpcOptions) => Promise<CodexRpc>
 } = {}): Promise<void> {
   if (new Set(updates.map((item) => item.sessionID)).size !== updates.length
-    || updates.some((item) => !Number.isSafeInteger(item.priority) || item.priority < 0)) throw new Error("Prioridades Codex inválidas")
+    || updates.some((item) => !Number.isSafeInteger(item.priority) || item.priority < 0
+      || (item.expectedPriority !== undefined && (!Number.isSafeInteger(item.expectedPriority) || item.expectedPriority < 0))
+      || (item.directoryPriority !== undefined && (!isDirectoryPriority(item.directoryPriority) || item.directoryPriority.value !== item.priority))
+      || (item.expectedDirectoryPriority !== undefined && item.expectedDirectoryPriority !== null && !isDirectoryPriority(item.expectedDirectoryPriority)))) {
+    throw new Error("Prioridades Codex inválidas")
+  }
   if (!updates.length) return
   const ids = updates.map((item) => item.sessionID).sort()
   async function locked(index: number): Promise<void> {
@@ -218,11 +230,18 @@ export async function setCodexPriorities(databasePath: string, updates: readonly
       const row = rootRecord(databasePath, update.sessionID)
       const state = decodeCodexJournal(row.id, row.attachments)?.state
       const current = state?.priority ?? 0
-      if (update.expectedPriority !== undefined && current !== update.expectedPriority && current !== update.priority) throw new Error("La prioridad Codex cambió; actualiza el listado")
+      const expectedStamp = update.expectedDirectoryPriority === undefined
+        || sameDirectoryPriority(state?.directoryPriority, update.expectedDirectoryPriority)
+      const expected = (update.expectedPriority === undefined || current === update.expectedPriority) && expectedStamp
+      const committed = current === update.priority && (update.directoryPriority === undefined
+        ? expectedStamp : sameDirectoryPriority(state?.directoryPriority, update.directoryPriority))
+      if (!expected && !committed) throw new Error("La prioridad Codex cambió; actualiza el listado")
     }
     const rpc = await (options.openRpc ?? openCodexRpc)({ databasePath, codexHome: options.codexHome ?? defaultHome() })
     try {
-      for (const item of updates) await updateLocked({ databasePath, sessionID: item.sessionID, update: () => ({ priority: item.priority }) }, rpc)
+      for (const item of updates) await updateLocked({ databasePath, sessionID: item.sessionID, update: () => ({
+        priority: item.priority, ...(item.directoryPriority === undefined ? {} : { directoryPriority: item.directoryPriority }),
+      }) }, rpc)
     } finally { await rpc.close() }
   }
   await locked(0)

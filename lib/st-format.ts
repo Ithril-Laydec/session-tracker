@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import type { ListingRow } from "./listing"
+import type { PriorityDirectory } from "./priority-directories"
 
 /** Database strings are text, including incomplete escapes and bidi controls. */
 export function terminalText(value: string): string {
@@ -140,5 +141,44 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
     body.push(decorate(lead + cells.join(" ")))
   }
   const empty = options.emptyMessage ?? ["No sessions match this view.", options.interactive ? "a: show all projects" : "Use --all for all projects."]
+  return [...(options.showHeader === false ? [] : [header]), ...(body.length ? body : empty.map((text) => fit(text, width, false)))].join("\n")
+}
+
+/** A directory has one priority even when several clients have conversations there. */
+export function formatPriorityDirectories(rows: readonly PriorityDirectory[], options: FormatListingOptions = {}): string {
+  const width = Math.max(1, Math.floor(options.width ?? 100))
+  const prefixWidth = options.interactive ? Math.min(2, width) : 0
+  const available = width - prefixWidth
+  const priorityWidth = Math.max(4, ...rows.map((row) => String(row.priority).length))
+  let widths: number[]
+  if (available < 7) widths = Array.from({ length: 4 }, (_, index) => index * 2 < available ? 1 : 0)
+  else {
+    const budget = available - 3
+    const priority = Math.min(priorityWidth, budget - 3)
+    // Keep room for title and directory before using a longer combined client label.
+    const client = Math.max(1, Math.min(14, budget - priority - 20))
+    const flexible = budget - priority - client
+    const directory = Math.max(1, Math.floor(flexible / 2))
+    widths = [priority, flexible - directory, directory, client]
+  }
+  const paint = (text: string, code: string) => options.color ? `\x1b[${code}m${text}\x1b[0m` : text
+  const cells = (values: readonly string[], colors?: readonly string[]) => values.flatMap((value, index) => widths[index]! > 0
+    ? [paint(fit(value, widths[index]!, true, index === 1 || index === 2 ? "..." : "…"), colors?.[index] ?? "1")]
+    : []).join(" ")
+  const header = " ".repeat(prefixWidth) + cells(["PRIO", "TITLE", "PROJECT", "CLIENT"])
+  const start = options.offset ?? 0
+  const body = rows.slice(start, options.limit === undefined ? undefined : start + options.limit).map((row) => {
+    const selected = row.directory === options.selectedID
+    const lead = options.interactive ? (selected ? "> " : "  ").slice(0, prefixWidth) : ""
+    const clients = [...new Set(row.sessions.map((session) => clientOf(session)))].sort().map((client) => client === "codex" ? "Codex" : "OpenCode").join("+")
+    const title = row.sessions.length === 1 ? row.sessions[0]!.title || "(untitled)" : `${row.sessions.length} conversations`
+    const projectColor = options.cwd && row.directory === resolve(options.cwd) ? "1;36" : "2"
+    const text = lead + cells([String(row.priority), title, compactPath(row.directory), clients], ["36", "37", projectColor, "2"])
+    if (!selected || !options.color) return text
+    const background = "\x1b[48;5;234m"
+    return background + text.replaceAll("\x1b[0m", "\x1b[0m" + background)
+      + " ".repeat(Math.max(0, width - Bun.stringWidth(text))) + "\x1b[0m"
+  })
+  const empty = options.emptyMessage ?? ["No directories with open terminals."]
   return [...(options.showHeader === false ? [] : [header]), ...(body.length ? body : empty.map((text) => fit(text, width, false)))].join("\n")
 }

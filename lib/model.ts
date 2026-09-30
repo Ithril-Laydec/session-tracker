@@ -1,4 +1,5 @@
 import type { Client } from "./client"
+import { isDirectoryPriority, type DirectoryPriority } from "./directory-priority"
 
 export const METADATA_KEY = "ithril.session-tracker-v2"
 export type Lifecycle = "open" | "archived" | "stashed"
@@ -10,6 +11,7 @@ export interface TrackerState {
   /** Durable intent: only an explicit quit closes this, never process liveness. */
   terminal: "open" | "closed"
   priority?: number
+  directoryPriority?: DirectoryPriority
 }
 export interface StoredTrackerState extends Omit<TrackerState, "terminal"> { terminal?: TrackerState["terminal"] }
 export interface SourceSession {
@@ -60,13 +62,15 @@ export function readStoredState(session: SourceSession): StoredTrackerState | un
   if (typeof raw.sessionID === "string" && raw.sessionID !== session.id) return undefined
   if (raw.schemaVersion !== 1 || raw.sessionID !== session.id || !isLifecycle(raw.lifecycle)
     || (raw.terminal !== undefined && raw.terminal !== "open" && raw.terminal !== "closed")
-    || (raw.priority !== undefined && (!Number.isSafeInteger(raw.priority) || (raw.priority as number) < 0))) {
+    || (raw.priority !== undefined && (!Number.isSafeInteger(raw.priority) || (raw.priority as number) < 0))
+    || (raw.directoryPriority !== undefined && !isDirectoryPriority(raw.directoryPriority))) {
     throw new Error("Unsupported or invalid tracker metadata")
   }
   return {
     schemaVersion: 1, sessionID: session.id, lifecycle: raw.lifecycle,
     ...(raw.terminal === undefined ? {} : { terminal: raw.terminal }),
     ...(raw.priority === undefined ? {} : { priority: raw.priority as number }),
+    ...(raw.directoryPriority === undefined ? {} : { directoryPriority: raw.directoryPriority as DirectoryPriority }),
   }
 }
 export function readState(session: SourceSession): TrackerState {
