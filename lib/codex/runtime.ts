@@ -106,6 +106,9 @@ export async function readRuntime(path: string): Promise<CodexRuntime | undefine
     const value: unknown = JSON.parse(await readFile(path, "utf8"))
     if (record(value) && value.schemaVersion === 1 && typeof value.sessionID === "string"
       && [null, "working", "stopped", "asking"].includes(value.activity as never)
+      && (value.pendingQuestions === undefined || (Array.isArray(value.pendingQuestions)
+        && value.pendingQuestions.every((question) => record(question)
+          && typeof question.id === "string" && !!question.id && typeof question.async === "boolean")))
       && record(value.binding) && record(value.binding.process)) return value as unknown as CodexRuntime
   } catch { /* Disposable runtime can be missing after a restart. */ }
 }

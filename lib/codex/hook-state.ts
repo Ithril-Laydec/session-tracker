@@ -10,6 +10,8 @@ export interface CodexHook {
   turn_id?: string
   tool_use_id?: string
   trigger?: string
+  /** Async publication acknowledgement; no question or answer contents are retained. */
+  questionAccepted?: boolean
 }
 
 const events = new Set(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "Interrupt",
@@ -22,6 +24,14 @@ export function parseCodexHook(input: unknown): CodexHook | undefined {
     || !/^[a-zA-Z0-9_-]{1,128}$/.test(input.session_id)
     || typeof input.hook_event_name !== "string" || !events.has(input.hook_event_name)
     || typeof input.cwd !== "string" || !input.cwd.startsWith("/") || input.cwd.includes("\0")) return
+  let questionAccepted: boolean | undefined
+  if (input.hook_event_name === "PostToolUse" && typeof input.tool_name === "string" && isAsyncQuestionTool(input.tool_name)) {
+    let response = input.tool_response
+    if (typeof response === "string") {
+      try { response = JSON.parse(response) } catch { response = undefined }
+    }
+    if (record(response) && typeof response.accepted === "boolean") questionAccepted = response.accepted
+  }
   return {
     session_id: input.session_id, hook_event_name: input.hook_event_name, cwd: input.cwd,
     ...(typeof input.transcript_path === "string" ? { transcript_path: input.transcript_path } : {}),
@@ -30,6 +40,7 @@ export function parseCodexHook(input: unknown): CodexHook | undefined {
     ...(typeof input.turn_id === "string" ? { turn_id: input.turn_id } : {}),
     ...(typeof input.tool_use_id === "string" ? { tool_use_id: input.tool_use_id } : {}),
     ...(typeof input.trigger === "string" ? { trigger: input.trigger } : {}),
+    ...(questionAccepted === undefined ? {} : { questionAccepted }),
   }
 }
 
@@ -37,10 +48,20 @@ export interface HookActivity {
   activity: Activity | null
   turnID?: string
   beforeCompact?: Activity | null
+  pendingQuestions?: Array<{ id: string; async: boolean }>
 }
 
 export function isQuestionTool(name: string | undefined): boolean {
   return /(?:^|[._])request_user_input(?:_async)?$/.test(name ?? "")
+}
+
+export function isAsyncQuestionTool(name: string | undefined): boolean {
+  return /(?:^|[._])request_user_input_async$/.test(name ?? "")
+}
+
+/** Only the blocking question tool completes when the user has actually replied. */
+export function isQuestionReply(hook: CodexHook): boolean {
+  return hook.hook_event_name === "PostToolUse" && isQuestionTool(hook.tool_name) && !isAsyncQuestionTool(hook.tool_name)
 }
 
 /** Hooks approximate activity; approval resolution has no dedicated event in Codex. */
@@ -54,12 +75,30 @@ export function reduceHookActivity(previous: HookActivity | undefined, hook: Cod
     && event !== "UserPromptSubmit" && event !== "PreCompact") return previous
   const turnID = hook.turn_id ?? previous?.turnID
   const base = { ...(turnID ? { turnID } : {}) }
-  if (event === "Stop" || event === "Interrupt") return { ...base, activity: "stopped" }
-  if (event === "PermissionRequest") return { ...base, activity: "asking" }
-  if (event === "PreCompact") return { ...base, activity: "working", beforeCompact: previous?.activity ?? null }
-  if (event === "PostCompact") return { ...base, activity: previous?.beforeCompact ?? previous?.activity ?? null }
-  if (event === "PreToolUse" && isQuestionTool(hook.tool_name)) {
-    return { ...base, activity: "asking" }
+  // Async replies have no dedicated hook. A new prompt or explicit interrupt is
+  // our conservative reset; unrelated tools and an ordinary Stop are not replies.
+  if (event === "UserPromptSubmit") return { ...base, activity: "working" }
+  if (event === "Interrupt") return { ...base, activity: "stopped" }
+  let pending = previous?.pendingQuestions ?? []
+  if (isQuestionTool(hook.tool_name)) {
+    const async = isAsyncQuestionTool(hook.tool_name)
+    const id = hook.tool_use_id || `anonymous:${async ? "async" : "sync"}`
+    if (event === "PreToolUse") {
+      pending = [...pending.filter((question) => question.id !== id), { id, async }]
+    } else if (event === "PostToolUse" && (!async || hook.questionAccepted === false)) {
+      pending = pending.filter((question) => question.id !== id)
+    }
   }
-  return { ...base, activity: "working" }
+  // A synchronous question cannot remain outstanding after the turn ends; an
+  // async selector can, even when the assistant has already sent its final text.
+  if (event === "Stop") pending = pending.filter((question) => question.async)
+  const state = (activity: Activity | null): HookActivity => ({ ...base,
+    activity: pending.length ? "asking" : activity,
+    ...(pending.length ? { pendingQuestions: pending } : {}),
+  })
+  if (event === "Stop") return state("stopped")
+  if (event === "PermissionRequest") return state("asking")
+  if (event === "PreCompact") return { ...state("working"), beforeCompact: previous?.activity ?? null }
+  if (event === "PostCompact") return state(previous?.beforeCompact ?? previous?.activity ?? null)
+  return state("working")
 }

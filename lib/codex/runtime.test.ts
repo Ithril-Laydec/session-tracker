@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { bindingAlive, findCodexBinding, type CodexBinding, type ProcessReader } from "./runtime"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { bindingAlive, findCodexBinding, readRuntime, type CodexBinding, type ProcessReader } from "./runtime"
 
 interface ProcessFixture { name: string; parent: number; start?: string; state?: string; exe?: string; argv?: string[] }
 function processTree(entries: Record<number, ProcessFixture>, boot = "boot-a"): ProcessReader {
@@ -73,4 +76,21 @@ test("binding liveness rejects PID reuse, another boot, vanished processes and z
   expect(await bindingAlive(binding, processTree({ 50: { name: "codex", parent: 1 } }, "boot-b"))).toBe(false)
   expect(await bindingAlive(binding, processTree({}))).toBe(false)
   for (const state of ["Z", "X"]) expect(await bindingAlive(binding, processTree({ 50: { name: "codex", parent: 1, state } }))).toBe(false)
+})
+
+test("runtime accepts existing states and pending question identifiers but rejects malformed pending data", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tracker-pending-questions-"))
+  const path = join(directory, "state")
+  const base = { schemaVersion: 1, sessionID: "root", activity: "asking",
+    binding: { process: { pid: 50, startTicks: "500", bootID: "boot" }, kitty: null } }
+  try {
+    for (const pendingQuestions of [undefined, [], [{ id: "q", async: true }]]) {
+      await writeFile(path, JSON.stringify({ ...base, pendingQuestions }))
+      expect(await readRuntime(path)).toMatchObject(base)
+    }
+    for (const pendingQuestions of [null, {}, [null], [{ id: "", async: true }], [{ id: "q", async: "true" }]]) {
+      await writeFile(path, JSON.stringify({ ...base, pendingQuestions }))
+      expect(await readRuntime(path)).toBeUndefined()
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

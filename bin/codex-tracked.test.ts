@@ -14,14 +14,20 @@ function fixture({ missingHelper = false, hangingHelper = false } = {}) {
   writeFileSync(localLauncher, readFileSync(launcher), { mode: 0o700 })
   const native = join(home, "codex")
   writeFileSync(native, `#!/usr/bin/env python3
-import os, sys, json, tty, signal, time
+import os, sys, json, tty, signal, time, select
 with open(os.environ['TRACKER_TEST_ARGUMENTS'],'w') as f: json.dump(sys.argv[1:],f)
 mode=os.environ.get('TRACKER_TEST_MODE','normal')
 if mode=='passthrough':
     print('native output'); sys.exit(0)
 tty.setraw(0)
+if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 os.write(1,b'\\x1b[?1049h\\x1b[?2004h\\x1b[>1u')
+if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 with open(os.environ['TRACKER_TEST_READY'],'w') as f: f.write(str(os.getpid()))
+if mode.startswith('queued-input'):
+    if not select.select([0],[],[],3)[0]: sys.exit(22)
+    # Leave the terminal's release report unread when the application exits.
+    if mode=='queued-input-signal': os.kill(os.getpid(),signal.SIGTERM)
 if mode=='signal': os.kill(os.getpid(),signal.SIGTERM)
 if mode=='wait':
     while True: time.sleep(.05)
@@ -63,7 +69,7 @@ if os.environ.get('TRACKER_TEST_HANGING_HELPER')=='1':
 function runPTY(mode: string, args: string[] = ["resume", "id with spaces"], options: Parameters<typeof fixture>[0] = {}) {
   const f = fixture(options)
   const harness = `
-import os,sys,json,pty,termios,subprocess,select,time,signal
+import os,sys,json,pty,termios,subprocess,select,time,signal,re
 master,slave=pty.openpty()
 original=termios.tcgetattr(slave)
 # Deliberately non-default state proves exact restoration, not stty sane.
@@ -79,9 +85,37 @@ try:
   if select.select([master],[],[],.02)[0]: output+=os.read(master,65536)
   if os.environ['TRACKER_TEST_MODE']=='wait' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    p.send_signal(signal.SIGTERM);sent=True
+  if os.environ['TRACKER_TEST_MODE'].startswith('queued-input') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
+   os.write(master,b'\\x1b[0;133:3u');sent=True
  if p.poll() is None: p.kill();raise RuntimeError('launcher hung')
  while select.select([master],[],[],.02)[0]: output+=os.read(master,65536)
  exact=termios.tcgetattr(slave)==original
+ queued_input=None
+ next_input=None
+ if os.environ['TRACKER_TEST_MODE'].startswith('queued-input'):
+  inspect=termios.tcgetattr(slave)
+  inspect[3] &= ~(termios.ICANON | termios.ECHO)
+  inspect[6][termios.VMIN]=0
+  inspect[6][termios.VTIME]=0
+  # TCSANOW is deliberate: the harness must not flush away the regression.
+  termios.tcsetattr(slave,termios.TCSANOW,inspect)
+  queued_input=os.read(slave,65536).decode()
+  os.write(master,b'next shell command\\n')
+  if not select.select([slave],[],[],1)[0]: raise RuntimeError('next shell input lost')
+  next_input=os.read(slave,65536).decode()
+  termios.tcsetattr(slave,termios.TCSANOW,original)
+ # Emulate the protocol's independent stacks, including unbalanced nested pushes.
+ stacks={'main':[0],'alternate':[0]}
+ screen='main'
+ for sequence in re.findall(rb'\\x1b\\[(?:\\?1049[hl]|[<>=][0-9]*u)',output):
+  if sequence==b'\\x1b[?1049h': screen='alternate'
+  elif sequence==b'\\x1b[?1049l': screen='main'
+  else:
+   op=sequence[2:3]
+   value=int(sequence[3:-1] or (b'1' if op==b'<' else b'0'))
+   if op==b'>': stacks[screen].append(value)
+   elif op==b'=': stacks[screen][-1]=value
+   else: stacks[screen]=stacks[screen][:-value] or [0]
  child_dead=True
  if os.path.exists(os.environ['TRACKER_TEST_READY']):
   with open(os.environ['TRACKER_TEST_READY']) as f: child=int(f.read())
@@ -95,7 +129,8 @@ try:
   except ProcessLookupError: pass
  print(json.dumps({'result':{'exact':exact,'status':p.returncode,'childDead':child_dead,'cleanup':b'\\x1b[?1049l' in output and b'\\x1b[<u' in output and b'\\x1b[?2004l' in output},
   'bootstrap':bootstrap,'bootstrapDead':bootstrap_dead,'wrapperPID':p.pid,
-  'privateOutput':b'private bootstrap' in output}))
+  'privateOutput':b'private bootstrap' in output,'queuedInput':queued_input,'nextInput':next_input,
+  'keyboardReset':all(stack[-1]==0 for stack in stacks.values())}))
 finally:
  if p.poll() is None:p.kill();p.wait()
  if os.path.exists(os.environ['TRACKER_TEST_BOOTSTRAP']):
@@ -120,6 +155,21 @@ for (const [mode, status] of [["normal", 0], ["error", 7], ["signal", 143], ["wa
     expect(actual.args).toEqual(["--no-daemon", "resume", "id with spaces"])
   })
 }
+
+for (const [mode, status] of [["queued-input", 0], ["queued-input-signal", 143]] as const) {
+  test(`launcher discards pending release reports after ${mode} without reading later shell input`, () => {
+    const actual = runPTY(mode, ["--yolo"])
+    expect(actual.result).toEqual({ exact: true, status, childDead: true, cleanup: true })
+    expect(actual.queuedInput).toBe("")
+    expect(actual.nextInput).toBe("next shell command\n")
+  })
+}
+
+test("launcher resets enhanced keyboard reporting in both screens despite unmatched pushes", () => {
+  const actual = runPTY("nested-keyboard", ["--yolo"])
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.keyboardReset).toBe(true)
+})
 
 test("launcher does not duplicate --no-daemon and keeps literal argv", () => {
   expect(runPTY("normal", ["--no-daemon", "resume", "literal $(date); ' quote"]).args)

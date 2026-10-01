@@ -6,7 +6,7 @@ import { createSnapshotPublisher } from "../snapshot"
 import { getCodexRootSession, resolveCodexHookThread } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
-import { isQuestionTool, parseCodexHook, reduceHookActivity } from "./hook-state"
+import { isQuestionReply, parseCodexHook, reduceHookActivity } from "./hook-state"
 import { clearRuntime, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
   runtimePaths, writeRuntime, type CodexBinding, type CodexRuntime } from "./runtime"
 
@@ -76,7 +76,7 @@ export async function handleCodexHook(input: unknown, options: {
     // Ordinary tools and automatic compaction are background work, not new input.
     const interaction = hook.hook_event_name === "UserPromptSubmit"
       || (hook.hook_event_name === "PreCompact" && hook.trigger === "manual")
-      || (hook.hook_event_name === "PostToolUse" && isQuestionTool(hook.tool_name)
+      || (isQuestionReply(hook)
         && (!same?.turnID || !hook.turn_id || same.turnID === hook.turn_id))
     let state = root
     if (!same?.opened || starting || (interaction && (root.lifecycle !== "open" || root.terminal !== "open"))) {

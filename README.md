@@ -141,7 +141,8 @@ periódico. Las conversaciones nuevas, los selectores y las reanudaciones cuyo
 ID o configuración no pueden verificarse siguen dependiendo del primer hook.
 
 `UserPromptSubmit` reactiva la organización a `open`. También lo hacen la respuesta
-a `request_user_input` y una compactación solicitada manualmente. Un evento de
+a `request_user_input` y una compactación solicitada manualmente. Publicar un
+selector con `request_user_input_async` no es una respuesta y no reactiva la organización. Un evento de
 herramienta normal, una compactación automática o `SessionStart` por sí solo
 conservan la organización anterior. Si ya estaba abierta, no se añade una escritura
 de metadata por cada mensaje. Codex no ofrece un hook específico de respuesta a
@@ -153,15 +154,29 @@ La actividad de Codex se aproxima mediante estos eventos:
 | --- | --- |
 | Reanudación explícita verificada, sin prompt | `stopped` |
 | `SessionStart` normal | `stopped` |
-| `UserPromptSubmit`, herramientas, compactación | `working` |
-| `PermissionRequest` o herramienta `request_user_input` | `asking` |
-| `Stop`, `Interrupt` | `stopped` |
+| `UserPromptSubmit` | `working`; limpia las preguntas pendientes |
+| Otras herramientas y compactación | `working`, salvo que quede una pregunta pendiente |
+| `PermissionRequest`, `request_user_input` o `request_user_input_async` | `asking` |
+| `Stop` | `stopped`, salvo que quede un selector asíncrono pendiente |
+| `Interrupt` | `stopped`; limpia las preguntas pendientes |
 | `PostCompact` | Restaura la actividad anterior a la compactación |
 
 No hay un hook dedicado que confirme todas las respuestas a permisos. Tras
 responder o rechazar uno, `asking` puede mantenerse hasta el siguiente evento
 de herramienta, parada o envío. Son observaciones de hooks, con menos precisión
 que los estados consultados directamente en OpenCode.
+
+Los selectores guardan sólo su identificador de llamada y si son asíncronos en
+el estado runtime descartable. Así una herramienta paralela no borra el amarillo.
+Una pregunta síncrona se retira al terminar esa misma llamada. La asíncrona
+devuelve `accepted: true` al publicarse, antes de recibir la respuesta; ese resultado
+no la retira, ni tampoco una parada normal o una compactación. `accepted: false`
+sí retira la publicación rechazada. Codex no ofrece un hook específico de respuesta
+o cancelación del selector asíncrono: se limpia con el siguiente `UserPromptSubmit`,
+`Interrupt` o inicio normal de sesión. El amarillo puede durar hasta ese evento
+si contestar o cerrar el selector no lo genera. No se leen transcripciones ni se
+guardan preguntas, respuestas o argumentos para deducirlo. Los permisos conservan
+su comportamiento anterior y los subagentes siguen excluidos.
 
 Dentro de Codex, escribir como comandos de shell de la TUI:
 
@@ -184,7 +199,12 @@ sin terminar procesos. La organización del tracker tampoco cambia el archivado
 nativo de Codex.
 
 `codex-tracked` envuelve el ejecutable nativo para restaurar el modo de la
-terminal al terminar, incluido el cierre solicitado por esos comandos. Usa
+terminal al terminar, incluido el cierre solicitado por esos comandos. Restablece
+los protocolos de teclado en ambos buffers y descarta la entrada pendiente antes
+de devolver la terminal a la shell: evita que eventos de soltar teclas de Kitty
+aparezcan como texto (`…;133:3u`) en el siguiente prompt. Esto descarta también
+teclas escritas anticipadamente antes de que vuelva el prompt; no lee ni espera
+entrada después del cierre, por lo que no consume el siguiente comando. Usa
 `--no-daemon` para las TUIs locales, de modo que los hooks puedan relacionarlas
 con Kitty. Los demás subcomandos se delegan al binario nativo. En los dotfiles,
 el alias `codex` apunta a este wrapper; no se sustituye el ejecutable instalado.

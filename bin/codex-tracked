@@ -87,11 +87,13 @@ def start_resume_tracking(child):
 # leave mouse/alternate-scroll modes, restore both keyboard stacks, bracketed paste,
 # focus reporting, and the user's cursor shape. Ending synchronized output also
 # makes cleanup visible if the process died partway through drawing a frame.
+# Reset the active keyboard flags explicitly as well: unmatched pushes must not
+# leave key-release reporting enabled when the shell takes back the terminal.
 TERMINAL_CLEANUP = (
     b"\x1b[?2026l"
     b"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
-    b"\x1b[<1u\x1b[?1007l\x1b[?1049l"
-    b"\x1b[<1u\x1b[<u\x1b[>4;0m"
+    b"\x1b[<1u\x1b[=0u\x1b[?1007l\x1b[?1049l"
+    b"\x1b[<1u\x1b[<u\x1b[=0u\x1b[>4;0m"
     b"\x1b[?2004l\x1b[?1004l\x1b[0 q\x1b[?25h"
 )
 
@@ -144,7 +146,11 @@ def main():
         except OSError:
             pass  # The terminal itself may have been closed.
         try:
-            termios.tcsetattr(0, termios.TCSANOW, original)
+            # Finish queued output, then discard input left for the departed TUI
+            # (e.g. Kitty CSI-u release reports) before handing control to bash.
+            # This also drops typeahead entered before the prompt returns. Never
+            # read or wait for input afterward: the next shell command is its own.
+            termios.tcsetattr(0, termios.TCSAFLUSH, original)
         except termios.error:
             pass
 
