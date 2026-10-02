@@ -54,9 +54,9 @@ function bindings(values: readonly Binding[], width: number): string[] {
 
 function priorityBanner(width: number): string[] {
   const title: Span[] = [{ text: "── ", style: "2" }, { text: "Priority Mode · directories", style: "1;33" }]
-  const full: Span[] = [...title, { text: " (Alt+j/k to reorder, p/Esc to exit) ──", style: "2" }]
+  const full: Span[] = [...title, { text: " (Alt+j/k: -1/+1, p/Esc to exit) ──", style: "2" }]
   if (measure(full) <= width) return [styledLine(full, width)]
-  return [styledLine(title, width), ...bindings([["Alt+j/k", "reorder"], ["p/Esc", "exit"]], width)]
+  return [styledLine(title, width), ...bindings([["Alt+j/k", "-1/+1"], ["p/Esc", "exit"]], width)]
 }
 
 /** Legacy selector chrome, with complete bindings wrapped to the available terminal columns. */

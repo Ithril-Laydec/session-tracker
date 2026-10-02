@@ -145,14 +145,29 @@ test("mutations reject missing children malformed or future rows without rewriti
   expect(await readFile(path)).toEqual(before)
 })
 
-test("priority movement breaks ties and moves exactly one position while preserving selection identity", async () => {
+test("priority changes adjust only the selected conversation and leave ties untouched", async () => {
   const { path } = await fixture()
   const initial = ["ses_a", "ses_b", "ses_c"].map((sessionID) => ({ sessionID, priority: 0 }))
   adjustPriority(path, "ses_c", "up", initial)
-  expect(initial.map((row) => metadata(path, row.sessionID)[METADATA_KEY].priority)).toEqual([2, 0, 1])
-  adjustPriority(path, "ses_a", "down", [{ sessionID: "ses_a", priority: 2 }, { sessionID: "ses_c", priority: 1 }, { sessionID: "ses_b", priority: 0 }])
-  expect(initial.map((row) => metadata(path, row.sessionID)[METADATA_KEY].priority)).toEqual([1, 0, 2])
+  expect(initial.map((row) => metadata(path, row.sessionID)[METADATA_KEY].priority)).toEqual([0, 0, 1])
+  adjustPriority(path, "ses_a", "up", [{ sessionID: "ses_a", priority: 0 }, { sessionID: "ses_c", priority: 1 }, { sessionID: "ses_b", priority: 0 }])
+  expect(initial.map((row) => metadata(path, row.sessionID)[METADATA_KEY].priority)).toEqual([1, 0, 1])
   expect(metadata(path, "ses_a")[METADATA_KEY].terminal).toBe("open")
+})
+
+test("priority changes can stop in a gap without rewriting another conversation", async () => {
+  const { path } = await fixture()
+  setPriority(path, "ses_a", 9)
+  setPriority(path, "ses_b", 5)
+  const unchanged = metadata(path, "ses_a")
+  for (let priority = 5; priority < 7; priority++) {
+    adjustPriority(path, "ses_b", "up", [{ sessionID: "ses_a", priority: 9 }, { sessionID: "ses_b", priority }])
+    expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(priority + 1)
+  }
+  expect(metadata(path, "ses_a")).toEqual(unchanged)
+  adjustPriority(path, "ses_b", "down", [{ sessionID: "ses_a", priority: 9 }, { sessionID: "ses_b", priority: 7 }])
+  expect(metadata(path, "ses_b")[METADATA_KEY].priority).toBe(6)
+  expect(metadata(path, "ses_a")).toEqual(unchanged)
 })
 
 test("priority stale list, inactive rows and duplicates fail atomically", async () => {

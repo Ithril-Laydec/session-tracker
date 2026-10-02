@@ -16,21 +16,37 @@ test("five conversations can give their first conversation priority ten before a
   ])
 })
 
-test("reordering lower conversations preserves priority ten and the existing gaps", () => {
-  const rows = [{ key: "top", priority: 10 }, { key: "middle", priority: 8 }, { key: "bottom", priority: 4 }]
-  expect(planPriorityMove(rows, "bottom", "up")).toEqual([
-    { key: "bottom", priority: 8 }, { key: "middle", priority: 4 },
+test("a priority can stop inside a gap without swapping or changing other priorities", () => {
+  const rows = [{ key: "top", priority: 9 }, { key: "selected", priority: 5 }, { key: "bottom", priority: 0 }]
+  expect(planPriorityMove(rows, "selected", "up")).toEqual([{ key: "selected", priority: 6 }])
+  const middle = apply(apply(rows, "selected", "up"), "selected", "up")
+  expect(middle).toEqual([
+    { key: "top", priority: 9 }, { key: "selected", priority: 7 }, { key: "bottom", priority: 0 },
   ])
-  expect(apply(rows, "middle", "down")).toEqual([
-    { key: "top", priority: 10 }, { key: "middle", priority: 4 }, { key: "bottom", priority: 8 },
+  expect(apply(middle, "selected", "down")).toEqual([
+    { key: "top", priority: 9 }, { key: "selected", priority: 6 }, { key: "bottom", priority: 0 },
   ])
 })
 
-test("adjacent moves break ties while preserving the relative order of the other conversations", () => {
+test("changing a tied priority never normalizes or changes any other priority", () => {
   const rows = [{ key: "a", priority: 0 }, { key: "b", priority: 0 }, { key: "c", priority: 0 }]
-  expect(planPriorityMove(rows, "c", "up")).toEqual([{ key: "a", priority: 2 }, { key: "c", priority: 1 }])
+  expect(planPriorityMove(rows, "c", "up")).toEqual([{ key: "c", priority: 1 }])
   const moved = apply(rows, "c", "up")
-  expect(planPriorityMove(moved, "a", "down")).toEqual([{ key: "c", priority: 2 }, { key: "a", priority: 1 }])
+  expect(planPriorityMove(moved, "b", "down")).toEqual([])
+  expect(planPriorityMove(moved, "a", "up")).toEqual([{ key: "a", priority: 1 }])
+  expect(apply(moved, "a", "up")).toEqual([
+    { key: "a", priority: 1 }, { key: "b", priority: 0 }, { key: "c", priority: 1 },
+  ])
+})
+
+test("incrementing through a tie and decrementing the highest priority leave the neighbor unchanged", () => {
+  let rows = [{ key: "selected", priority: 8 }, { key: "neighbor", priority: 9 }]
+  rows = apply(rows, "selected", "up")
+  expect(rows.map((row) => row.priority)).toEqual([9, 9])
+  rows = apply(rows, "selected", "up")
+  expect(rows.map((row) => row.priority)).toEqual([10, 9])
+  rows = apply(rows, "selected", "down")
+  expect(rows.map((row) => row.priority)).toEqual([9, 9])
 })
 
 test("ties below a high priority do not renumber that high priority", () => {
@@ -57,7 +73,7 @@ test("the last conversation can decrease its saved level without changing any ot
   expect(planPriorityMove(rows, "bottom", "down")).toEqual([{ key: "bottom", priority: 7 }])
 })
 
-test("sorting and tie breaking use global client keys and never mutate the caller's rows", () => {
+test("selection uses global client keys without sorting or mutating the caller's rows", () => {
   const rows = Object.freeze([
     Object.freeze({ key: "opencode:same", priority: 0 }), Object.freeze({ key: "codex:same", priority: 0 }),
   ])
@@ -76,11 +92,13 @@ test("invalid lists, unknown selections and invalid directions fail before produ
   expect(() => planPriorityMove([{ key: "a", priority: 0 }], "a", "left" as "up")).toThrow("Dirección")
 })
 
-test("overflow on increment or tie repair fails without mutating any rows", () => {
+test("overflow on increment fails without mutating any rows; unrelated high priorities do not block changes", () => {
   const rows = [{ key: "a", priority: Number.MAX_SAFE_INTEGER }, { key: "b", priority: Number.MAX_SAFE_INTEGER }]
   const original = structuredClone(rows)
   expect(() => planPriorityMove(rows, "a", "up")).toThrow("máximo entero")
   expect(() => planPriorityMove(rows, "b", "up")).toThrow("máximo entero")
   expect(rows).toEqual(original)
   expect(planPriorityMove([rows[0]!], "a", "down")).toEqual([{ key: "a", priority: Number.MAX_SAFE_INTEGER - 1 }])
+  expect(planPriorityMove([...rows, { key: "c", priority: 5 }], "c", "up")).toEqual([{ key: "c", priority: 6 }])
+  expect(planPriorityMove(rows, "b", "down")).toEqual([{ key: "b", priority: Number.MAX_SAFE_INTEGER - 1 }])
 })

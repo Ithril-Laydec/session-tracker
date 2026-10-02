@@ -88,7 +88,22 @@ test.each(["opencode", "codex"] as const)("%s directory can reach ten with five 
   rows.push(row("returning", 8, "codex"))
   expect(sortPriorityListing(projectDirectoryPriorities(rows)).slice(0, 2).map((entry) => entry.sessionID)).toEqual(["leader", "returning"])
   await f.move("/projects/d", "up")
-  expect(rows.map((entry) => entry.priority)).toEqual([10, 4, 3, 1, 2, 8])
+  expect(rows.map((entry) => entry.priority)).toEqual([10, 4, 3, 2, 2, 8])
+})
+
+test("adjusting a shared directory one point at a time preserves gaps and every other directory", async () => {
+  const rows = [row("opencode", 5, undefined, "/idea"), row("codex", 5, "codex", "/idea"),
+    row("higher", 9, "codex"), row("lower", 2)]
+  const untouched = structuredClone(rows.slice(2))
+  const f = await fixture(rows)
+  for (const [direction, priority] of [["up", 6], ["up", 7], ["down", 6], ["up", 7], ["up", 8], ["up", 9], ["up", 10]] as const) {
+    await f.move("/idea", direction, async (updates) => {
+      expect(updates.map((update) => update.sessionID).sort()).toEqual(["codex", "opencode"])
+      await f.write(updates)
+    })
+    expect(projectDirectoryPriorities(rows).map((entry) => entry.priority)).toEqual([priority, priority, 9, 2])
+    expect(rows.slice(2)).toEqual(untouched)
+  }
 })
 
 test("lowering a directory to zero overrides archived history and is inherited by future conversations", async () => {

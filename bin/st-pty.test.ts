@@ -13,16 +13,16 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
     path = os.path.join(root, "opencode.db")
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, metadata TEXT, time_archived INTEGER, time_updated INTEGER)")
-    state = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_main", "lifecycle": "open", "terminal": "open"}})
+    state = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_main", "lifecycle": "open", "terminal": "open", "priority": 5}})
     db.executemany("INSERT INTO session VALUES(?,?,?,?,?,NULL,?)", [
         ("ses_main", None, root, "Main conversation", state, 200),
         ("ses_legacy", None, root, "Legacy conversation", None, 100),
         ("ses_child", "ses_main", root, "Hidden child", None, 300),
     ])
     if mutations:
-        second = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_second", "lifecycle": "open", "terminal": "open"}})
+        second = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_second", "lifecycle": "open", "terminal": "open", "priority": 5}})
         db.execute("INSERT INTO session VALUES(?,NULL,?,?,?,NULL,90)", ("ses_second", root, "Other active conversation", second))
-        single = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_single", "lifecycle": "open", "terminal": "open"}})
+        single = json.dumps({"ithril.session-tracker-v2": {"schemaVersion": 1, "sessionID": "ses_single", "lifecycle": "open", "terminal": "open", "priority": 9}})
         os.mkdir(os.path.join(root, "single"))
         db.execute("INSERT INTO session VALUES(?,NULL,?,?,?,NULL,80)", ("ses_single", os.path.join(root, "single"), "Single conversation", single))
     db.commit()
@@ -143,24 +143,32 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
             os.write(master, b"p")
             wait_for(lambda text: "Priority Mode" in text and "2 conversations" in text and "Single conversation" in text
                 and "2 directories" in text)
+            os.write(master, b"j")
+            wait_for(lambda text: re.search(r"^>\s+5\s+2 conversations", text, re.M))
+            # Each press changes only this directory by one. It can stop in
+            # the gap below nine without altering the neighboring directory.
+            for priority in [6, 7]:
+                os.write(master, b"\x1bk")
+                wait_for(lambda text: stored("ses_main").get("priority") == priority
+                    and "saving" not in text and "loading" not in text
+                    and re.search(r"^>\s+" + str(priority) + r"\s+2 conversations", text, re.M))
+                assert stored("ses_single").get("priority") == 9
+                assert frame().index("Single conversation") < frame().index("2 conversations")
             os.write(master, b"\x1bj")
-            wait_for(lambda text: stored("ses_single").get("priority", 0) > stored("ses_main").get("priority", 0)
-                and "saving" not in text and "loading" not in text and "Single conversation" in text and "2 conversations" in text
-                and text.index("Single conversation") < text.index("2 conversations"))
+            wait_for(lambda text: stored("ses_main").get("priority") == 6
+                and "saving" not in text and "loading" not in text
+                and re.search(r"^>\s+6\s+2 conversations", text, re.M))
             os.write(master, b"/main\r")
             wait_for(lambda text: "Filter: main" in text)
-            os.write(master, b"\x1bk")
-            wait_for(lambda text: stored("ses_main").get("priority", 0) > stored("ses_single").get("priority", 0)
-                and "saving" not in text and "loading" not in text and re.search(r"^>\s+1\s+2 conversations", text, re.M))
-            # Raising the first row keeps increasing its stored value, even
-            # with only two directories and a filtered priority view.
-            for priority in range(2, 11):
+            # Crossing the neighbor's priority and raising the first row keeps
+            # the selection, even with a filtered view and only two directories.
+            for priority in range(7, 11):
                 os.write(master, b"\x1bk")
                 wait_for(lambda text: stored("ses_main").get("priority", 0) == priority
                     and "saving" not in text and "loading" not in text
                     and re.search(r"^>\s+" + str(priority) + r"\s+2 conversations", text, re.M))
             assert stored("ses_main")["directoryPriority"]["value"] == 10
-            assert stored("ses_single").get("priority", 0) == 0
+            assert stored("ses_single").get("priority", 0) == 9
             # Enter on a group opens its exact terminal-open conversations;
             # the legacy row has unknown terminal intent and must stay out.
             os.write(master, b"\r")

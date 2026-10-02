@@ -40,7 +40,7 @@ Opciones:
 
 Teclas: ↑/↓ o j/k · g/G primero/último · / buscar palabras · Esc limpiar búsqueda
         Enter termina la búsqueda; fuera de ella abre directamente
-        Tab cambia organización · p prioridades por directorio · Alt+↑/↓ o Alt+k/j reordena
+        Tab cambia organización · p prioridades por directorio · Alt+↑/↓ o Alt+k/j ajusta ±1
         a todos/actual · r refrescar · o trasladar y abrir aquí · q o Ctrl+C salir
 
 Organización: open → archived → stash → open. Terminal: ● abierta / ○ cerrada.

@@ -487,10 +487,11 @@ Teclas:
 - `p`: prioridades globales con **una fila por directorio con terminales abiertas**,
   incluyendo intenciones conservadas tras un apagón. Si sólo hay una conversación,
   muestra su título; si hay varias, su número. Incluye ambos clientes sin excluir
-  por organización. `Alt+j/k` o `Alt+↓/↑` mueve el directorio un puesto, resolviendo
-  empates. En la primera fila, cada subida aumenta su prioridad en uno, sin límite
-  ligado al número de directorios: 10 seguirá por encima de otra carpeta con 8.
-  Reordenar otras filas conserva esos niveles; bajar la última reduce hasta 0.
+  por organización. `Alt+k/↑` suma 1 y `Alt+j/↓` resta 1 a la prioridad del
+  directorio seleccionado, con mínimo 0 y sin límite ligado al número de
+  directorios. No modifica otras prioridades ni elimina huecos o empates:
+  puedes subir de 5 a 6 o 7 dejando intacto otro directorio con 9. Así puedes
+  reservar niveles para otras ideas, incluidas las que retomes más adelante.
   `Enter` abre la conversación única o permite elegir entre las terminales abiertas
   de ese directorio exacto; `Esc` vuelve al grupo. En la vista de directorios,
   `Tab` y `o` no actúan sobre una conversación arbitraria. `p` o `Esc` sale del modo.
