@@ -183,20 +183,35 @@ Dentro de Codex, escribir como comandos de shell de la TUI:
 ```text
 !archive
 !stash
+!keep
 ```
 
-Guardan, respectivamente, `archived` o `stashed` junto con `terminal=closed`, y
+`!archive` y `!stash` guardan, respectivamente, `archived` o `stashed` junto con `terminal=closed`, y
 después solicitan el cierre del proceso Codex comprobado mediante su identidad
 de proceso. Si la escritura falla, no lo cierran. El prefijo `!` ejecuta el
 comando local; no envía al modelo una petición de archivado. En OpenCode siguen
 siendo **`/archive` y `/stash`**, con su comportamiento anterior.
 
-`SessionEnd`, `/exit`, Ctrl+C, cerrar Kitty, un crash o un apagón **no bastan para
-marcar `closed` en Codex**: se retira la observación viva y se conserva la
-intención de recuperar. Los comandos `!archive`/`!stash` son la salida explícita
-que persiste el cierre en esta integración. `Tab` en `st` cambia organización
-sin terminar procesos. La organización del tracker tampoco cambia el archivado
-nativo de Codex.
+`!keep` guarda `terminal=open` y cierra Codex para que `ws-restore` lo recupere
+la próxima vez. Conserva la organización, prioridad y posición. Confirma la
+escritura antes de salir, y su intención explícita impide que el cierre normal
+del launcher o un hook pendiente la cambien a `closed`.
+
+Salir normalmente de Codex mediante `Ctrl+D`, `/exit`, `/quit` o el `Ctrl+C` que
+termina la TUI guarda `terminal=closed`, conservando organización, prioridad y
+posición. Un `Ctrl+C` que sólo interrumpe una respuesta mantiene la terminal
+abierta. El launcher confirma la salida normal del proceso que arrancó, usando
+su PID, instante de inicio y arranque del sistema; no deduce cierres por ausencia
+de ventanas o procesos. Necesita que los hooks o la observación inicial hayan
+identificado la conversación.
+
+El hook [`SessionEnd`](https://learn.chatgpt.com/docs/hooks#sessionend) puede
+aparecer por varios motivos y no permite distinguir por sí solo un cierre manual.
+Retira la presencia y conserva la identidad temporal hasta que el launcher confirme
+la salida. Las señales externas, cerrar Kitty, un crash o un apagón conservan la
+intención de recuperar, igual que `!keep`. `!archive`/`!stash` guardan el cierre
+antes de terminar el proceso; los hooks pendientes no lo revierten. `Tab` en `st` sólo cambia la
+organización, sin cerrar la terminal ni modificar el archivado nativo de Codex.
 
 `codex-tracked` envuelve el ejecutable nativo para restaurar el modo de la
 terminal al terminar, incluido el cierre solicitado por esos comandos. Restablece
@@ -209,6 +224,14 @@ entrada después del cierre, por lo que no consume el siguiente comando. Usa
 con Kitty. Los demás subcomandos se delegan al binario nativo. En los dotfiles,
 el alias `codex` apunta a este wrapper; no se sustituye el ejecutable instalado.
 `st` y `ws-restore` también usan el wrapper.
+
+El auxiliar de cierre tiene un plazo de ocho segundos y utiliza la misma API
+nativa y el mismo bloqueo que el resto del tracker. Si falla, la shell queda
+utilizable y muestra un aviso de que la conversación podría volver a recuperarse.
+No intenta cerrar en bloque las conversaciones históricas sin proceso: podrían
+corresponder a un apagón. Tras actualizar esta integración, hay que volver a
+abrir las TUIs que arrancaron con el launcher anterior para usar el nuevo cierre
+normal; `!archive`/`!stash` siguen disponibles para cerrarlas explícitamente.
 
 Los estados se guardan en attachments bajo `ithril.session-tracker-v2`, dentro
 de la propia DB de Codex, mediante su API experimental. Cada escritura confirma
@@ -367,7 +390,7 @@ python3 scripts/install-codex.py
 codex plugin add session-tracker@personal
 ```
 
-Crea `~/.local/bin/archive`, `stash` y `codex-tracked`, y el enlace de origen
+Crea `~/.local/bin/archive`, `stash`, `keep` y `codex-tracked`, y el enlace de origen
 `~/plugins/session-tracker`. Codex resuelve `./plugins/session-tracker` del
 marketplace personal desde HOME, aunque el manifiesto del marketplace viva en
 `~/.agents/plugins/marketplace.json`. Es idempotente y rechaza archivos o
@@ -457,8 +480,9 @@ En actividad, una celda vacía significa que no hay una observación viva válid
 guardada como `open` no se presenta como `working` por ello. `--restore` sólo
 selecciona intenciones `open` guardadas por el tracker. Los subagentes quedan fuera.
 Actividad y terminal ocupan un carácter cada una: `▶` trabajando, `■` parada,
-`?` pregunta o aprobación pendiente; `●` terminal abierta y `○` cerrada. Las celdas
-sin información quedan vacías. Se conservan los colores de actividad y los nombres
+`?` pregunta o aprobación pendiente; `●` azul claro indica terminal abierta.
+Las terminales cerradas y las que no tienen intención guardada se muestran vacías,
+manteniendo distintos sus estados internos. Se conservan los colores de actividad y los nombres
 de organización. En `--list`, las cabeceras de los iconos son `A` y `T`.
 Cada conversación ocupa siempre una línea y las columnas se ajustan al cambiar
 el ancho de la terminal. Actividad, organización y terminal se centran en sus

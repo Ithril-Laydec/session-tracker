@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="st-v2-pty-") as root:
     def conversation_rows(text):
         rows = []
         for line in text.replace("\r", "").split("\n"):
-            match = re.match(r"^[> ] ([▶■? ]) ([●○ ]) (.{8}) .+ OpenCode$", line)
+            match = re.match(r"^[> ] ([▶■? ]) ([● ]) (.{8}) .+ OpenCode$", line)
             if match and match[3].strip() in ["open", "archived", "stash"]:
                 rows.append(line)
         return rows

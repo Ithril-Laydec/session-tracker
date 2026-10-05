@@ -8,7 +8,7 @@ const directories: string[] = []
 afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }) })
 const launcher = resolve(import.meta.dir, "codex-tracked")
 
-function fixture({ missingHelper = false, hangingHelper = false } = {}) {
+function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, "codex-tracked")
   writeFileSync(localLauncher, readFileSync(launcher), { mode: 0o700 })
@@ -23,12 +23,23 @@ tty.setraw(0)
 if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 os.write(1,b'\\x1b[?1049h\\x1b[?2004h\\x1b[>1u')
 if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
+if mode=='external-zero':
+    for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP): signal.signal(sig,lambda *_: sys.exit(0))
 with open(os.environ['TRACKER_TEST_READY'],'w') as f: f.write(str(os.getpid()))
 if mode.startswith('queued-input'):
     if not select.select([0],[],[],3)[0]: sys.exit(22)
     # Leave the terminal's release report unread when the application exits.
     if mode=='queued-input-signal': os.kill(os.getpid(),signal.SIGTERM)
 if mode=='signal': os.kill(os.getpid(),signal.SIGTERM)
+if mode=='crash': os.kill(os.getpid(),signal.SIGKILL)
+if mode=='external-zero':
+    while True: time.sleep(.05)
+if mode=='ctrl-d':
+    if os.read(0,1)!=b'\\x04': sys.exit(23)
+if mode=='ctrl-c':
+    if os.read(0,1)!=b'\\x03': sys.exit(23)
+    os.write(1,b'interrupted-but-open')
+    if os.read(0,1)!=b'\\x03': sys.exit(23)
 if mode=='wait':
     while True: time.sleep(.05)
 if mode=='bootstrap':
@@ -55,6 +66,21 @@ print('private bootstrap error',file=sys.stderr,flush=True)
 if os.environ.get('TRACKER_TEST_HANGING_HELPER')=='1':
     while True: signal.pause()
 `, { mode: 0o700 })
+  if (!missingExitHelper) writeFileSync(join(home, "codex-exit"), `#!/usr/bin/env python3
+import os, sys, json, signal
+pid=int(sys.argv[1])
+try: os.kill(pid,0); dead=False
+except ProcessLookupError: dead=True
+with open('/proc/sys/kernel/random/boot_id') as source: boot=source.read().strip()
+with open(os.environ['TRACKER_TEST_EXIT'],'w') as out:
+    json.dump({'args':sys.argv[1:],'pid':os.getpid(),'parent':os.getppid(),'targetDead':dead,'boot':boot,
+        'tty':[os.isatty(fd) for fd in (0,1,2)],'stdinEof':os.read(0,1)==b''},out)
+print('private exit output',flush=True)
+print('private exit error',file=sys.stderr,flush=True)
+if os.environ['TRACKER_TEST_EXIT_HANG']=='1':
+    while True: signal.pause()
+sys.exit(int(os.environ['TRACKER_TEST_EXIT_FAILURE']))
+`, { mode: 0o700 })
   const codexHome = join(home, "native-home"), runtime = join(home, "runtime")
   mkdirSync(codexHome, { mode: 0o700 }); mkdirSync(runtime, { mode: 0o700 })
   const env = {
@@ -62,6 +88,8 @@ if os.environ.get('TRACKER_TEST_HANGING_HELPER')=='1':
     CODEX_SQLITE_HOME: codexHome, XDG_RUNTIME_DIR: runtime, CODEX_THREAD_ID: "", SESSION_TRACKER_INTERNAL_RPC: "",
     TRACKER_TEST_ARGUMENTS: join(home, "args.json"), TRACKER_TEST_READY: join(home, "ready"),
     TRACKER_TEST_BOOTSTRAP: join(home, "bootstrap.json"), TRACKER_TEST_HANGING_HELPER: hangingHelper ? "1" : "0",
+    TRACKER_TEST_EXIT: join(home, "exit.json"), TRACKER_TEST_EXIT_FAILURE: failingExitHelper ? "1" : "0",
+    TRACKER_TEST_EXIT_HANG: hangingExitHelper ? "1" : "0",
   }
   return { home, env, launcher: localLauncher }
 }
@@ -78,8 +106,9 @@ original[6][termios.VINTR]=b'\\x1f'
 termios.tcsetattr(slave,termios.TCSANOW,original)
 p=subprocess.Popen([sys.argv[1],*json.loads(sys.argv[2])],stdin=slave,stdout=slave,stderr=slave)
 output=b''
-deadline=time.monotonic()+5
+deadline=time.monotonic()+(12 if os.environ['TRACKER_TEST_EXIT_HANG']=='1' else 5)
 sent=False
+interrupted=False
 try:
  while p.poll() is None and time.monotonic()<deadline:
   if select.select([master],[],[],.02)[0]: output+=os.read(master,65536)
@@ -87,6 +116,13 @@ try:
    p.send_signal(signal.SIGTERM);sent=True
   if os.environ['TRACKER_TEST_MODE'].startswith('queued-input') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    os.write(master,b'\\x1b[0;133:3u');sent=True
+  if os.environ['TRACKER_TEST_MODE']=='external-zero' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
+   p.send_signal(signal.SIGTERM);sent=True
+  if os.environ['TRACKER_TEST_MODE'] in ('ctrl-d','ctrl-c') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
+   os.write(master,b'\\x04' if os.environ['TRACKER_TEST_MODE']=='ctrl-d' else b'\\x03');sent=True
+  if os.environ['TRACKER_TEST_MODE']=='ctrl-c' and b'interrupted-but-open' in output and not interrupted:
+   assert p.poll() is None and not os.path.exists(os.environ['TRACKER_TEST_EXIT']), 'interrupt closed the conversation'
+   interrupted=True;os.write(master,b'\\x03')
  if p.poll() is None: p.kill();raise RuntimeError('launcher hung')
  while select.select([master],[],[],.02)[0]: output+=os.read(master,65536)
  exact=termios.tcgetattr(slave)==original
@@ -127,9 +163,16 @@ try:
   with open(os.environ['TRACKER_TEST_BOOTSTRAP']) as source: bootstrap=json.load(source)
   try: os.kill(bootstrap['pid'],0);bootstrap_dead=False
   except ProcessLookupError: pass
+ finish=None
+ finish_dead=True
+ if os.path.exists(os.environ['TRACKER_TEST_EXIT']):
+  with open(os.environ['TRACKER_TEST_EXIT']) as source: finish=json.load(source)
+  try: os.kill(finish['pid'],0);finish_dead=False
+  except ProcessLookupError: pass
  print(json.dumps({'result':{'exact':exact,'status':p.returncode,'childDead':child_dead,'cleanup':b'\\x1b[?1049l' in output and b'\\x1b[<u' in output and b'\\x1b[?2004l' in output},
   'bootstrap':bootstrap,'bootstrapDead':bootstrap_dead,'wrapperPID':p.pid,
-  'privateOutput':b'private bootstrap' in output,'queuedInput':queued_input,'nextInput':next_input,
+  'finish':finish,'finishDead':finish_dead,'interrupted':interrupted,'closeWarning':b'no se pudo confirmar el cierre' in output,
+  'privateOutput':b'private bootstrap' in output or b'private exit' in output,'queuedInput':queued_input,'nextInput':next_input,
   'keyboardReset':all(stack[-1]==0 for stack in stacks.values())}))
 finally:
  if p.poll() is None:p.kill();p.wait()
@@ -140,7 +183,7 @@ finally:
  os.close(master);os.close(slave)
 `
   const result = spawnSync("python3", ["-c", harness, f.launcher, JSON.stringify(args)], {
-    env: { ...f.env, TRACKER_TEST_MODE: mode }, encoding: "utf8", timeout: 8000,
+    env: { ...f.env, TRACKER_TEST_MODE: mode }, encoding: "utf8", timeout: options.hangingExitHelper ? 14000 : 8000,
   })
   expect(result.status).toBe(0)
   if (result.status !== 0) throw new Error(result.stderr)
@@ -148,13 +191,45 @@ finally:
     nativePID: Number(readFileSync(f.env.TRACKER_TEST_READY, "utf8")) }
 }
 
-for (const [mode, status] of [["normal", 0], ["error", 7], ["signal", 143], ["wait", 143]] as const) {
+for (const [mode, status] of [["normal", 0], ["error", 7], ["signal", 143], ["crash", 137], ["wait", 143], ["external-zero", 0]] as const) {
   test(`launcher restores exact tty modes and terminal protocols after ${mode}`, () => {
     const actual = runPTY(mode)
     expect(actual.result).toEqual({ exact: true, status, childDead: true, cleanup: true })
     expect(actual.args).toEqual(["--no-daemon", "resume", "id with spaces"])
+    expect(actual.finish !== null).toBe(mode === "normal")
+    expect(actual.privateOutput).toBe(false)
   })
 }
+
+test.each(["ctrl-d", "ctrl-c"])("%s confirms terminal closure only after the native child exits", (mode) => {
+  const actual = runPTY(mode, ["--yolo"])
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.finish.targetDead).toBe(true)
+  expect(actual.finish.parent).toBe(actual.wrapperPID)
+  expect(actual.finish.args[0]).toBe(String(actual.nativePID))
+  expect(actual.finish.args[1]).toMatch(/^\d+$/)
+  expect(actual.finish.args[2]).toBe(actual.finish.boot)
+  expect(actual.finish.tty).toEqual([false, false, false])
+  expect(actual.finish.stdinEof).toBe(true)
+  expect(actual.interrupted).toBe(mode === "ctrl-c")
+  expect(actual.privateOutput).toBe(false)
+  expect(actual.closeWarning).toBe(false)
+})
+
+test.each([{ missingExitHelper: true }, { failingExitHelper: true }])("a failed finalizer leaves the terminal usable and reports recovery remains pending (%j)", (options) => {
+  const actual = runPTY("normal", ["--yolo"], options)
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.closeWarning).toBe(true)
+  expect(actual.privateOutput).toBe(false)
+})
+
+test("a hanging exit finalizer is stopped and reaped while the terminal is restored", () => {
+  const actual = runPTY("normal", ["--yolo"], { hangingExitHelper: true })
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.finishDead).toBe(true)
+  expect(actual.closeWarning).toBe(true)
+  expect(actual.privateOutput).toBe(false)
+}, 15000)
 
 for (const [mode, status] of [["queued-input", 0], ["queued-input-signal", 143]] as const) {
   test(`launcher discards pending release reports after ${mode} without reading later shell input`, () => {
@@ -180,6 +255,7 @@ test("resume bootstraps the exact native child without using or contaminating it
   const actual = runPTY("bootstrap", ["resume", "--yolo", "0195abcd-ef01-7234-8901-23456789abcd"])
   expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
   expect(actual.bootstrap.args).toEqual([String(actual.nativePID), actual.bootstrap.targetTicks])
+  expect(actual.finish.args.slice(0, 2)).toEqual(actual.bootstrap.args)
   expect(actual.bootstrap.parent).toBe(actual.wrapperPID)
   expect(actual.bootstrap.targetParent).toBe(actual.wrapperPID)
   expect(actual.bootstrap.sessionLeader).toBe(true)
@@ -219,6 +295,7 @@ test("noninteractive commands and remote clients pass through without terminal c
     expect(result.stdout).toBe("native output\n")
     expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))).toEqual(args)
     expect(existsSync(f.env.TRACKER_TEST_BOOTSTRAP)).toBe(false)
+    expect(existsSync(f.env.TRACKER_TEST_EXIT)).toBe(false)
   }
 })
 
@@ -228,5 +305,6 @@ test("resume without a terminal passes through without a bootstrap process", () 
   expect(result.status).toBe(0)
   expect(result.stdout).toBe("native output\n")
   expect(existsSync(f.env.TRACKER_TEST_BOOTSTRAP)).toBe(false)
+  expect(existsSync(f.env.TRACKER_TEST_EXIT)).toBe(false)
   expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))).toEqual(["--no-daemon", "resume", "thread-id"])
 })

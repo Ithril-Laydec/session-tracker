@@ -27,7 +27,7 @@ def main():
         raise ValueError("El manifiesto del plugin no corresponde a session-tracker")
 
     links = [(root / "bin" / command, home / ".local/bin" / command)
-             for command in ("archive", "stash", "codex-tracked")]
+             for command in ("archive", "stash", "keep", "codex-tracked")]
     # Codex resolves the implicit personal marketplace's local sources from HOME.
     links.append((root, home / "plugins/session-tracker"))
     pending = []

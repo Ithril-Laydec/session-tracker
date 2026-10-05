@@ -87,7 +87,7 @@ describe("st table", () => {
     expect(output).not.toContain("■")
     expect(output).not.toContain("SLOT")
     for (const [activity, terminal, activityIcon, terminalIcon] of [
-      ["working", "open", "▶", "●"], ["stopped", "closed", "■", "○"],
+      ["working", "open", "▶", "●"], ["stopped", "closed", "■", ""],
       ["asking", "open", "?", "●"], [null, null, "", ""],
     ] as const) {
       const line = formatListing([row("icons", { lifecycle: "stashed", activity, terminal })]).split("\n")[1]!
@@ -122,7 +122,7 @@ describe("st table", () => {
         title: "Fix search results", activity: "working", lifecycle: "stashed", terminal: "closed", slot: 10, slots: [10],
       })], { width, interactive: true, color: true, selectedID: "one" })
       const text = stripVTControlCharacters(output)
-      for (const value of ["▶", "○", "stash"]) expect(text).toContain(value)
+      expect(text.split("\n")[1]).toMatch(/^> ▶ {3,}stash/)
       expect(text).toContain(width >= 100 ? "Fix search results" : "Fix ")
       expect(text.split("\n")[1]!.trimEnd()).toEndWith("OpenCode")
       if (width < 100) expect(text).toContain("...")
@@ -645,9 +645,9 @@ describe("st interaction", () => {
     await app.ready()
     app.keys.send("end")
     await app.frame((frame) => /^> .*19 /m.test(frame))
-    expect(app.last).toMatch(/^> .*■\s+○\s+stash\s+—\s+19 /m)
+    expect(app.last).toMatch(/^> .*■ {3,}stash\s+—\s+19 /m)
     expect(app.last).toContain("Enter open")
-    const narrowRows = app.last.split("\n").filter((line) => /^[> ] .*■\s+○\s+stash/.test(line))
+    const narrowRows = app.last.split("\n").filter((line) => /^[> ] .*■ {3,}stash/.test(line))
     expect(narrowRows.length).toBeGreaterThan(0)
     expect(app.last.split("\n").length).toBeLessThanOrEqual(16)
     for (const line of app.last.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(40)
@@ -656,13 +656,13 @@ describe("st interaction", () => {
     await app.frame((frame) => frame.includes("19 Session"))
     expect(app.last).toContain("19 Session")
     expect(app.last).toMatch(/^> .*19 Session/m)
-    expect(app.last.split("\n").filter((line) => /^[> ] .*■\s+○\s+stash/.test(line)).length).toBeGreaterThanOrEqual(narrowRows.length)
+    expect(app.last.split("\n").filter((line) => /^[> ] .*■ {3,}stash/.test(line)).length).toBeGreaterThanOrEqual(narrowRows.length)
     for (const line of app.last.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(100)
     const wide = app.last
     columns = 60
     app.keys.send("resize")
     await app.frame((frame) => frame !== wide && /^> .*19 /m.test(frame))
-    expect(app.last.split("\n").filter((line) => /^[> ] .*■\s+○\s+stash/.test(line)).length).toBeGreaterThan(0)
+    expect(app.last.split("\n").filter((line) => /^[> ] .*■ {3,}stash/.test(line)).length).toBeGreaterThan(0)
     for (const line of app.last.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(60)
     expect(app.loads).toBe(1)
     app.keys.send("enter")

@@ -7,7 +7,7 @@ import { getCodexRootSession, resolveCodexHookThread } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
 import { isQuestionReply, parseCodexHook, reduceHookActivity } from "./hook-state"
-import { clearRuntime, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
+import { ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
   runtimePaths, writeRuntime, type CodexBinding, type CodexRuntime } from "./runtime"
 
 export interface CodexHookPorts {
@@ -47,14 +47,17 @@ export async function handleCodexHook(input: unknown, options: {
     const previous = await readRuntime(paths.state)
     if (hook.hook_event_name === "SessionEnd") {
       if (previous?.sessionID === hook.session_id) {
-        // Retain the close marker: an already queued hook must not reopen the intent.
-        if (previous.closedExplicitly) await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
+        // SessionEnd alone is ambiguous. Keep the exact binding for the wrapper's
+        // verified clean-exit finalizer, and prevent queued hooks from reviving it.
+        await writeRuntime(paths.state, { ...previous, ended: true })
+        await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error
         })
-        else await clearRuntime(directory, binding)
       }
       return
     }
+    if (previous?.closedExplicitly || previous?.exitIntent === "keep"
+      || (previous?.ended && previous.sessionID === hook.session_id)) return
     const database = defaultCodexDatabasePath(env)
     // Tool hooks use the tree ID even for subagents. Validate the exact native
     // rollout path in addition to rejecting agent_id; never read transcript contents.
@@ -66,7 +69,6 @@ export async function handleCodexHook(input: unknown, options: {
     const starting = hook.hook_event_name === "SessionStart" && hook.source !== "compact"
     if (previous && previous.sessionID !== hook.session_id && !starting && hook.hook_event_name !== "UserPromptSubmit") return
     const same = previous?.sessionID === hook.session_id ? previous : undefined
-    if (same?.closedExplicitly && !starting) return
     // Codex caps Interrupt hooks at three seconds. A later regular hook can bind
     // an untracked TUI; interruption never starts a durable metadata transaction.
     if (hook.hook_event_name === "Interrupt" && !same?.opened) return

@@ -31,7 +31,7 @@ test("Codex link installer is dry-runnable and idempotent without changing marke
   expect(existsSync(join(f.home, ".local/bin"))).toBe(false)
   expect(existsSync(join(f.home, "plugins"))).toBe(false)
   expect((await f.run()).code).toBe(0)
-  for (const command of ["archive", "stash", "codex-tracked"]) {
+  for (const command of ["archive", "stash", "keep", "codex-tracked"]) {
     expect(await realpath(join(f.home, ".local/bin", command))).toBe(join(plugin, "bin", command))
   }
   expect(await realpath(join(f.home, "plugins/session-tracker"))).toBe(plugin)
@@ -40,15 +40,15 @@ test("Codex link installer is dry-runnable and idempotent without changing marke
   expect(await readFile(join(f.directory, "marketplace.json"))).toEqual(original)
 })
 
-test("Codex installer rejects an unrelated command before creating any links", async () => {
+test.each(["stash", "keep"])("Codex installer rejects an unrelated %s command before creating any links", async (command) => {
   const f = await fixture()
   const bin = join(f.home, ".local/bin")
   await mkdir(bin, { recursive: true })
-  await writeFile(join(bin, "stash"), "existing user command")
+  await writeFile(join(bin, command), "existing user command")
   const result = await f.run()
   expect(result.code).toBe(1)
   expect(result.stderr).toContain("No se reemplaza")
-  expect(await readFile(join(bin, "stash"), "utf8")).toBe("existing user command")
+  expect(await readFile(join(bin, command), "utf8")).toBe("existing user command")
   expect(existsSync(join(bin, "archive"))).toBe(false)
   expect(existsSync(join(f.home, "plugins"))).toBe(false)
 })

@@ -74,7 +74,7 @@ export interface FormatListingOptions {
 
 export const lifecycleLabel = (lifecycle: ListingRow["lifecycle"]) => lifecycle === "stashed" ? "stash" : lifecycle
 const activityIcons = { working: "▶", stopped: "■", asking: "?" } as const
-const terminalIcons = { open: "●", closed: "○" } as const
+const terminalIcons = { open: "●", closed: "" } as const
 
 /** States retain their width first; title and directory share the remaining cells. */
 function columnWidths(available: number, priority: boolean): number[] {
@@ -135,7 +135,7 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
         + " ".repeat(Math.max(0, width - Bun.stringWidth(text))) + "\x1b[0m"
     }
     const values = [activity, terminal, state, ...(options.priorityMode ? [String(row.priority)] : []), time, row.title || "(untitled)", compactPath(row.directory), clientOf(row) === "codex" ? "Codex" : "OpenCode"]
-    const colors = [activityColor, "90", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor, "2"]
+    const colors = [activityColor, "38;2;135;206;250", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor, "2"]
     const cells = values.flatMap((value, cell) => widths[cell]! > 0 ? [paint(cell < 3 ? centered(value, widths[cell]!)
       : fit(value, widths[cell]!, true, cell >= values.length - 3 && cell < values.length - 1 ? "..." : "…"), colors[cell]!)] : [])
     body.push(decorate(lead + cells.join(" ")))

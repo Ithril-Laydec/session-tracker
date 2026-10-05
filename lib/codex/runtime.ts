@@ -14,6 +14,8 @@ export interface CodexRuntime extends HookActivity {
   binding: CodexBinding
   opened?: boolean
   closedExplicitly?: boolean
+  exitIntent?: "keep"
+  ended?: boolean
 }
 export interface ProcessReader {
   stat(pid: number): Promise<string>
@@ -106,6 +108,10 @@ export async function readRuntime(path: string): Promise<CodexRuntime | undefine
     const value: unknown = JSON.parse(await readFile(path, "utf8"))
     if (record(value) && value.schemaVersion === 1 && typeof value.sessionID === "string"
       && [null, "working", "stopped", "asking"].includes(value.activity as never)
+      && (value.opened === undefined || typeof value.opened === "boolean")
+      && (value.closedExplicitly === undefined || typeof value.closedExplicitly === "boolean")
+      && (value.ended === undefined || typeof value.ended === "boolean")
+      && (value.exitIntent === undefined || value.exitIntent === "keep")
       && (value.pendingQuestions === undefined || (Array.isArray(value.pendingQuestions)
         && value.pendingQuestions.every((question) => record(question)
           && typeof question.id === "string" && !!question.id && typeof question.async === "boolean")))

@@ -43,10 +43,10 @@ Teclas: ↑/↓ o j/k · g/G primero/último · / buscar palabras · Esc limpiar
         Tab cambia organización · p prioridades por directorio · Alt+↑/↓ o Alt+k/j ajusta ±1
         a todos/actual · r refrescar · o trasladar y abrir aquí · q o Ctrl+C salir
 
-Organización: open → archived → stash → open. Terminal: ● abierta / ○ cerrada.
+Organización: open → archived → stash → open. Terminal: ● abierta (azul claro).
 Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
-En los listados, A es actividad y T es terminal; una celda vacía indica estado desconocido.
-Incluye el historial nativo; terminal vacía indica que no hay intención de terminal guardada.
+En los listados, A es actividad y T es terminal; actividad vacía indica estado desconocido.
+Incluye el historial nativo; terminal vacía indica cerrada o sin intención de terminal guardada.
 Tab y prioridades guardan los estados en el adaptador de cada cliente.
 En p hay una fila por directorio con terminales abiertas; Enter abre o permite elegir conversación.
 La columna CLIENT identifica el cliente que se abrirá. Trasladar con o sólo está disponible en OpenCode.

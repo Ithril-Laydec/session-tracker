@@ -241,12 +241,14 @@ test("child events cannot modify principal activity", async () => {
   expect((await s.snapshot()).observation.activity).toBe("working")
   expect(s.calls).toEqual(["root"])
 })
-test("session end removes presence and keeps recovery intent", async () => {
+test("session end removes presence and preserves the binding and recovery intent for finalization", async () => {
   const s = await setup()
   await s.hook("SessionStart")
   await s.hook("SessionEnd")
   expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
-  expect(await Bun.file(s.paths.state).exists()).toBe(false)
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ sessionID: "root", binding, ended: true })
+  for (const event of ["PostToolUse", "UserPromptSubmit", "SessionStart"]) await s.hook(event)
+  expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
   expect(s.calls).toEqual(["root"])
 })
 test("late hooks after an explicit close cannot reopen the conversation", async () => {
@@ -254,12 +256,36 @@ test("late hooks after an explicit close cannot reopen the conversation", async 
   await s.hook("SessionStart")
   await writeRuntime(s.paths.state, { schemaVersion: 1, sessionID: "root", binding, activity: "stopped", opened: true, closedExplicitly: true })
   await s.hook("PostToolUse")
+  await s.hook("SessionStart", { source: "resume" })
   await s.hook("SessionEnd")
   await s.hook("PostToolUse")
   expect(s.calls).toEqual(["root"])
   expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
   await s.hook("SessionStart", { source: "resume" })
-  expect(s.calls).toEqual(["root", "root"])
+  expect(s.calls).toEqual(["root"])
+})
+
+test("a new root can start in the same TUI after the previous root's SessionEnd", async () => {
+  const s = await setup()
+  await s.hook("SessionStart")
+  await s.hook("SessionEnd")
+  s.ports.root = (_database, id) => id === "next" ? { ...s.stored, sessionID: id } : undefined
+  s.ports.resolve = (_database, id) => id
+  await s.hook("SessionStart", { session_id: "next", source: "startup" })
+  expect(s.calls).toEqual(["root", "next"])
+  expect((await s.snapshot()).observation).toMatchObject({ sessionID: "next", terminal: "open" })
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("ended")
+})
+
+test("keep intent blocks late hooks and survives SessionEnd without changing recovery intent", async () => {
+  const s = await setup()
+  await s.hook("SessionStart")
+  await writeRuntime(s.paths.state, { schemaVersion: 1, sessionID: "root", binding, activity: "stopped", opened: true, exitIntent: "keep" })
+  for (const event of ["PostToolUse", "UserPromptSubmit", "SessionStart", "SessionEnd", "UserPromptSubmit"]) await s.hook(event)
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ exitIntent: "keep", ended: true })
+  expect(s.stored.terminal).toBe("open")
+  expect(s.calls).toEqual(["root"])
+  expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
 })
 test("failed durable writes do not publish an open snapshot", async () => {
   const s = await setup()

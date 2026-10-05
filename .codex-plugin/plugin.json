@@ -1,6 +1,6 @@
 {
   "name": "session-tracker",
-  "version": "2.1.0+codex.20261001134030",
+  "version": "2.1.0+codex.20261005215556",
   "description": "Track root Codex conversations alongside OpenCode in st and Polybar using lifecycle hooks.",
   "author": {
     "name": "Ithril-Laydec"
@@ -8,10 +8,10 @@
   "interface": {
     "displayName": "Session Tracker",
     "shortDescription": "Shared session list and desktop status.",
-    "longDescription": "Tracks the principal conversation through hooks. Stores organization and recovery intent in the native Codex database. Use !archive and !stash for explicit closure.",
+    "longDescription": "Tracks the principal conversation through hooks. Stores organization and recovery intent in the native Codex database. Normal TUI exits close terminal intent; !archive and !stash also organize it, while !keep exits and keeps it recoverable.",
     "developerName": "Ithril-Laydec",
     "category": "Productivity",
     "capabilities": [],
-    "defaultPrompt": "Explain how to use st, !archive and !stash with Session Tracker."
+    "defaultPrompt": "Explain how to use st, !archive, !stash and !keep with Session Tracker."
   }
 }
