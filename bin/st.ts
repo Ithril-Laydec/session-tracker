@@ -14,6 +14,7 @@ import { defaultDatabasePath } from "../lib/paths"
 import { clientOf, sessionKey, sessionRef } from "../lib/client"
 import { defaultCodexDatabasePath } from "../lib/codex/paths"
 import { cycleCodexLifecycle } from "../lib/codex/store"
+import { readCodexEmptySessionIDs } from "../lib/codex/visibility"
 import { changePriorityOrder, priorityJournalPath, projectPriorityIntent, recoverPriorityIntent } from "../lib/priorities"
 import { assertCodexResumeDatabase, resumeCommand } from "../lib/resume"
 
@@ -47,6 +48,7 @@ Organización: open → archived → stash → open. Terminal: ● abierta (azul
 Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
 En los listados, A es actividad y T es terminal; actividad vacía indica estado desconocido.
 Incluye el historial nativo; terminal vacía indica cerrada o sin intención de terminal guardada.
+Oculta las conversaciones Codex vacías; --restore y p conservan todas las terminales abiertas.
 Tab y prioridades guardan los estados en el adaptador de cada cliente.
 En p hay una fila por directorio con terminales abiertas; Enter abre o permite elegir conversación.
 La columna CLIENT identifica el cliente que se abrirá. Trasladar con o sólo está disponible en OpenCode.
@@ -197,7 +199,13 @@ export async function main(args: string[]): Promise<void> {
     } finally { sourceErrors = errors }
   }
   const sourceWarning = () => describeErrors(sourceErrors)
-  const load = async () => projectPriorityIntent(await loadRaw(), priorityPaths)
+  const load = async () => {
+    const rows = projectPriorityIntent(await loadRaw(), priorityPaths)
+    if (!options.codexDatabasePath || !rows.some((row) => clientOf(row) === "codex")) return rows
+    // Presentation is conservative: an unavailable history never hides a native conversation.
+    const empty = readCodexEmptySessionIDs(options.codexDatabasePath)
+    return rows.map((row) => clientOf(row) === "codex" && empty.has(row.sessionID) ? { ...row, empty: true } : row)
+  }
   const activity = createActivityReader(options.databasePath, options.codexDatabasePath)
   if (options.list || options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
     const interrupts = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal, index) => {

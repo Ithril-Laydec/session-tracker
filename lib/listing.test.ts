@@ -222,6 +222,22 @@ test("sort uses lifecycle then recency with stable session ID ties without mutat
   expect(rows.map((row) => row.sessionID)).toEqual(before)
 })
 
+test("only st presentation hides confirmed empty Codex sessions and restore retains terminal intent", async () => {
+  const template = (await loadListing({ databasePath: await fixture() }))[0]!
+  const rows: ListingRow[] = [
+    { ...template, sessionID: "empty-codex", client: "codex", empty: true, terminal: "open" },
+    { ...template, sessionID: "empty-closed", client: "codex", empty: true, terminal: "closed" },
+    { ...template, sessionID: "unknown-codex", client: "codex" },
+    { ...template, sessionID: "started-codex", client: "codex", empty: false },
+    { ...template, sessionID: "opencode", client: "opencode", empty: true },
+  ]
+  expect(filterListing(rows, { all: true }).map((row) => row.sessionID))
+    .toEqual(["unknown-codex", "started-codex", "opencode"])
+  expect(filterListing(rows, { restore: true }).map((row) => row.sessionID))
+    .toEqual(["empty-codex", "unknown-codex", "started-codex", "opencode"])
+  expect(rows).toHaveLength(5)
+})
+
 test("current and project scopes include deeply nested directories through recorded symlink aliases", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tracker-v2-scope-")); temporary.push(directory)
   const project = join(directory, "real", "project"), alias = join(directory, "alias")

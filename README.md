@@ -473,8 +473,9 @@ hermanas sólo por compartir el prefijo del nombre.
 Muestra actividad viva, intención de terminal, organización, última actividad,
 título, ruta de proyecto y **cliente como última columna**. Ordena `open`, `archived`, `stash` (guardado como
 `stashed`), y dentro de cada grupo por la fecha
-de actualización del cliente. Incluye todas las conversaciones principales de
-ambas DB nativas, aunque aún no hayan pasado por el tracker. En estas, terminal vacía
+de actualización del cliente. Incluye las conversaciones principales de
+ambas DB nativas, aunque aún no hayan pasado por el tracker, salvo las entradas
+Codex confirmadas como vacías. En estas conversaciones sin tracker, terminal vacía
 indica que no hay intención guardada; no se inventa un cierre.
 En actividad, una celda vacía significa que no hay una observación viva válida; una terminal
 guardada como `open` no se presenta como `working` por ello. `--restore` sólo
@@ -488,6 +489,22 @@ Cada conversación ocupa siempre una línea y las columnas se ajustan al cambiar
 el ancho de la terminal. Actividad, organización y terminal se centran en sus
 columnas; título y directorio conservan el principio y terminan en `...` cuando
 no caben. La selección se mantiene al redimensionar.
+
+El listado normal de `st`, `--list` y `--json` oculta las sesiones Codex sin
+mensajes, título, nombre elegido ni contenido útil. Al enviar el primer mensaje
+aparecen en la siguiente actualización; también se conservan las renombradas y
+las que contienen comandos `!`, aunque no hayan consumido tokens. No se borra
+ninguna conversación. `--restore`, el modo `p` y su selector por directorio
+conservan todas las intenciones `terminal=open`, incluidas las guardadas con
+`!keep`. Este filtro no cambia Polybar, Mod+p, los comandos de cierre ni
+`ws-restore`; las prioridades se calculan con el catálogo completo.
+
+La comprobación de vacío usa metadatos de `state_5.sqlite` y el índice paginado
+`thread_history_1.sqlite` adyacente. Sólo oculta si no hay elementos de historial
+y la proyección alcanza exactamente el tamaño del rollout; no lee sus textos
+ni las transcripciones. Si falta información, el índice va retrasado o el
+formato no es compatible, mantiene visible la conversación. No utiliza
+`has_user_event`, que puede seguir a cero en conversaciones con mensajes.
 
 La fecha usa el mismo formato local del selector original. La carga inicial sólo
 lee el catálogo; las fechas exactas se calculan para las filas visibles en un

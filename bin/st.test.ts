@@ -90,6 +90,58 @@ test("st combines both native catalogs, retains qualified activity dates and lab
   expect(await readFile(codexPath)).toEqual(before)
 })
 
+test("st hides confirmed empty Codex history while preserving useful sessions, directory priority and restore", async () => {
+  const { path, directory } = await fixture()
+  const codexPath = join(directory, "state_5.sqlite")
+  const rolloutPath = join(directory, "rollout.jsonl")
+  const rollout = "metadata-only\n"
+  await writeFile(rolloutPath, rollout)
+  const db = new Database(codexPath)
+  db.exec(`CREATE TABLE threads(id TEXT PRIMARY KEY,cwd TEXT,title TEXT,source TEXT,archived INTEGER,updated_at INTEGER,
+    name TEXT,first_user_message TEXT,preview TEXT,tokens_used INTEGER,history_mode TEXT,rollout_path TEXT);
+    CREATE TABLE thread_attachments(id TEXT PRIMARY KEY,thread_id TEXT,attachment_type TEXT,identity_key TEXT,payload TEXT);`)
+  for (const [id, name, firstMessage] of [["codex_empty", null, ""], ["codex_named", "Named deliberately", ""],
+    ["codex_started", null, "First message"], ["codex_command", null, ""]] as const) {
+    db.query("INSERT INTO threads VALUES(?,?,'','cli',0,3,?,?,'',0,'paginated',?)")
+      .run(id, directory, name, firstMessage, rolloutPath)
+  }
+  db.query("INSERT INTO thread_attachments VALUES('tracker','codex_empty',?,'1',?)").run(METADATA_KEY, JSON.stringify({
+    journalVersion: 1, sessionID: "codex_empty", revision: 1,
+    state: { schemaVersion: 1, sessionID: "codex_empty", lifecycle: "open", terminal: "open", priority: 9,
+      directoryPriority: { directory, revision: 1, value: 9 } },
+  }))
+  db.close()
+  const historyPath = join(directory, "thread_history_1.sqlite")
+  const history = new Database(historyPath)
+  history.exec(`CREATE TABLE thread_items(thread_id TEXT);
+    CREATE TABLE thread_realtime_items(thread_id TEXT);
+    CREATE TABLE thread_history_projection_state(thread_id TEXT,next_rollout_byte_offset INTEGER);`)
+  for (const id of ["codex_empty", "codex_named", "codex_started", "codex_command"]) {
+    history.query("INSERT INTO thread_history_projection_state VALUES(?,?)").run(id, Buffer.byteLength(rollout))
+  }
+  history.exec("INSERT INTO thread_items VALUES('codex_command')")
+  history.close()
+  const before = await readFile(codexPath), historyBefore = await readFile(historyPath)
+  const args = ["--db", path, "--codex-db", codexPath]
+  const output = await run([...args, "--json"], directory)
+  expect(output.code).toBe(0)
+  expect(output.stderr).toBe("")
+  const rows = JSON.parse(output.stdout) as { sessionID: string; client: string; priority: number }[]
+  expect(rows.filter((row) => row.client === "codex").map((row) => row.sessionID).sort())
+    .toEqual(["codex_command", "codex_named", "codex_started"])
+  expect(rows.find((row) => row.sessionID === "codex_started")!.priority).toBe(9)
+  expect(rows.find((row) => row.sessionID === "ses_root")!.priority).toBe(9)
+  const table = await run([...args, "--list"], directory)
+  expect(table.code).toBe(0)
+  expect(table.stdout).toContain("Named deliberately")
+  expect(table.stdout.match(/Codex/g)).toHaveLength(3)
+  const restored = await run([...args, "--restore", "--json"], directory)
+  expect(restored.code).toBe(0)
+  expect((JSON.parse(restored.stdout) as { sessionID: string }[]).some((row) => row.sessionID === "codex_empty")).toBe(true)
+  expect(await readFile(codexPath)).toEqual(before)
+  expect(await readFile(historyPath)).toEqual(historyBefore)
+})
+
 test("explicit OpenCode DB ignores Codex configuration and invalid defaults disable only that source", async () => {
   const { path, directory } = await fixture()
   await writeFile(join(directory, "config.toml"), "not valid = [toml")

@@ -184,6 +184,69 @@ describe("st table", () => {
 })
 
 describe("st interaction", () => {
+  test("empty Codex sessions are hidden and appear after interaction refresh without inflating counts", async () => {
+    const empty = row("empty", { client: "codex", empty: true, title: "Unstarted Codex" })
+    const app = harness([empty, row("visible", { title: "Visible OpenCode" })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    expect(app.last).not.toContain("Unstarted Codex")
+    expect(app.last).toContain("1 session")
+    app.replace([{ ...empty, empty: undefined, title: "Started Codex" }, row("visible", { title: "Visible OpenCode" })])
+    await app.frame((frame) => frame.includes("Started Codex") && frame.includes("2 sessions"))
+    app.keys.send("q")
+    await result
+  })
+
+  test("empty view counts exclude hidden Codex sessions while restore displays them", async () => {
+    const empty = row("empty", { client: "codex", empty: true, title: "Unstarted Codex" })
+    const app = harness([empty, row("outside", { directory: "/another/project" })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    expect(app.last).not.toContain("Unstarted Codex")
+    expect(app.last).toContain("a: show 1 across all projects")
+    app.keys.send("q")
+    await result
+
+    const onlyEmpty = harness([empty])
+    const onlyEmptyResult = runListingUI(onlyEmpty.options)
+    await onlyEmpty.ready()
+    expect(onlyEmpty.last).toContain("0 sessions")
+    expect(onlyEmpty.last).not.toContain("a: show")
+    expect(onlyEmpty.last).not.toContain("No conversations in this database.")
+    onlyEmpty.keys.send("q")
+    await onlyEmptyResult
+
+    const restore = harness([empty], { restore: true })
+    const restoreResult = runListingUI(restore.options)
+    await restore.ready()
+    expect(restore.last).toContain("Unstarted Codex")
+    expect(restore.last).toContain("1 session")
+    restore.keys.send("enter")
+    expect(await restoreResult).toMatchObject({ sessionID: "empty", client: "codex" })
+  })
+
+  test("priorities and directory drilldown retain hidden Codex terminal intent and complete mutation input", async () => {
+    const records = [
+      row("empty", { client: "codex", empty: true, title: "Unstarted Codex" }),
+      row("visible", { title: "Visible OpenCode" }),
+    ]
+    const changes: { directory: string; rows: readonly ListingRow[] }[] = []
+    const app = harness(records, { adjustPriority: async (directory, _direction, rows) => { changes.push({ directory, rows }) } })
+    const result = runListingUI(app.options)
+    await app.ready()
+    expect(app.last).not.toContain("Unstarted Codex")
+    app.keys.send("p")
+    await app.frame((frame) => frame.includes("1 directory"))
+    app.keys.send("alt-up")
+    await app.frame((frame) => changes.length === 1 && !frame.includes("saving") && !frame.includes("loading"))
+    expect(changes[0]!.directory).toBe("/projects/one")
+    expect(changes[0]!.rows.map((row) => row.sessionID).sort()).toEqual(["empty", "visible"])
+    app.keys.send("enter")
+    await app.frame((frame) => frame.includes("Unstarted Codex") && frame.includes("2 sessions"))
+    app.keys.send("enter")
+    expect(await result).toMatchObject({ sessionID: "empty", client: "codex" })
+  })
+
   test("same native IDs in different clients keep independent selection and Tab grouping", async () => {
     const records = [row("same", { title: "OpenCode root", updatedAt: 20 }), row("same", { client: "codex", title: "Codex root", updatedAt: 10 })]
     const calls: string[] = []

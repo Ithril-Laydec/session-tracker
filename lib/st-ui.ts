@@ -78,7 +78,7 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
 
   const priorityRows = () => priorityDirectoryRows(rows).flatMap((group) => group.sessions)
   const normalRows = () => exactDirectory ? rows.filter((row) => row.terminal === "open" && resolve(row.directory) === exactDirectory) : rows
-  const normalFilters = (query = search): ListingFilters => exactDirectory ? { all: true, search: query } : { ...options, all, project, search: query }
+  const normalFilters = (query = search): ListingFilters => exactDirectory ? { all: true, restore: true, search: query } : { ...options, all, project, search: query }
   const displayLength = () => priorityMode ? directories.length : filtered.length
   const filter = () => {
     const previous = priorityMode ? directories[selected]?.directory : filtered[selected] ? sessionKey(filtered[selected]!) : undefined
@@ -143,11 +143,13 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
     if (selected >= offset + count) offset = selected - count + 1
     const current = filtered[selected]
     const initialLoading = loading && !loaded
+    const allVisible = filterListing(rows, { all: true, restore: !!exactDirectory || options.restore }).length
     const emptyMessage = initialLoading ? ["Loading sessions…"]
       : !loaded ? ["Sessions could not be loaded.", "r: retry · q: quit"]
       : !rows.length ? ["No conversations in this database.", "r: reload · q: quit"]
       : [search ? "No sessions match this search." : priorityMode ? "No directories with open terminals." : "No sessions in this view.",
-        !all || project ? `a: show ${rows.length} across all projects` : "/: edit search · r: reload"]
+        (!all || project) && allVisible ? `a: show ${allVisible} across all projects`
+          : allVisible ? "/: edit search · r: reload" : "r: reload · q: quit"]
     const tableOptions = {
       width, color: true, interactive: true, selectedID: priorityMode ? directories[selected]?.directory : current ? sessionKey(current) : undefined, emptyMessage,
       cwd: options.cwd, priorityMode, groupLifecycle, showHeader: false, labelGroups: false,

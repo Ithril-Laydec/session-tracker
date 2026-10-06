@@ -9,6 +9,8 @@ import { listCodexRootSessions } from "./codex/catalog"
 import { defaultCodexDatabasePath } from "./codex/paths"
 
 export interface ListingRow extends RootCatalogRow {
+  /** Optional presentation hint populated only by st; native catalogs and terminal intent remain complete. */
+  empty?: boolean
   activity: Activity | null
   /** Snapshot timestamp invalidates lazy message dates even when session.time_updated is unchanged. */
   activityObservedAt?: number | null
@@ -179,6 +181,7 @@ export function filterListing(rows: readonly ListingRow[], filters: ListingFilte
   const physical = new Map<string, string>()
   const terms = normalizeSearch(filters.search?.trim() ?? "").split(/\s+/).filter(Boolean)
   return rows.filter((row) =>
+    (filters.restore || clientOf(row) !== "codex" || row.empty !== true) &&
     (!scope || within(row.directory, scope) || within(physicalPath(row.directory, physical), physicalPath(scope, physical))) &&
     (!filters.restore || row.terminal === "open") &&
     (!filters.lifecycle || row.lifecycle === filters.lifecycle) &&
