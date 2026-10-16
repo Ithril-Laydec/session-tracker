@@ -551,6 +551,12 @@ conserva `--no-daemon` y la restauración de la terminal. Los colores de organiz
 `archived` y azul para `stash`. La ruta abrevia HOME como `~` y destaca el
 directorio actual. Los separadores y contadores muestran grupos, resultados y
 filas fuera de pantalla. No se muestra columna de slot.
+Los títulos Codex conservan el color de identidad de Codex 0.163.0 con el tema
+oscuro predeterminado Catppuccin Mocha: hash FNV-1a de 64 bits del UUID y los 14
+acentos en el orden de two-face 0.5.1. También se aplica en prioridades cuando
+el directorio tiene una sola conversación. La selección conserva el color y las
+archivadas lo atenúan; la salida sin color sigue siendo texto plano. Los temas
+Codex alternativos o claros no se sincronizan automáticamente.
 La vista interactiva conserva la presentación del selector antiguo: `Sessions
 for …` o `All sessions`, atajos arriba con las teclas destacadas, búsqueda junto
 a la cabecera y un contador sencillo al pie. Los indicadores `↑/↓ … more` sólo

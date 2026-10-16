@@ -2,11 +2,28 @@ import { describe, expect, test } from "bun:test"
 import { stripVTControlCharacters } from "node:util"
 import { formatListing, runListingUI, terminalText, formatActivityTime, compactPath, type ListingUIOptions, type UIKey } from "./st-ui"
 import type { ListingRow } from "./listing"
+import { formatPriorityDirectories } from "./st-format"
+import { priorityDirectoryRows } from "./priority-directories"
 
 const row = (id: string, overrides: Partial<ListingRow> = {}): ListingRow => ({
   sessionID: id, schemaVersion: 1, directory: "/projects/one", title: `Title ${id}`,
   lifecycle: "open", terminal: "open", updatedAt: 10, priority: 0, lastActivityAt: null, activity: null, slot: null, slots: [], live: false, degraded: false,
   ...overrides,
+})
+
+test("Codex titles keep their identity color across selection, rename, archive and priority views", () => {
+  const session = row("00000000-0000-0000-0000-000000000001", { client: "codex", title: "Original" })
+  const color = "\x1b[38;2;148;226;213m"
+  expect(formatListing([session], { color: true })).toContain(color + "Original")
+  expect(formatListing([{ ...session, title: "Renamed" }], {
+    color: true, selectedID: `codex:${session.sessionID}`,
+  })).toContain(color + "Renamed")
+  expect(formatListing([{ ...session, lifecycle: "archived" }], { color: true }))
+    .toContain("\x1b[2;38;2;148;226;213mOriginal")
+  expect(formatPriorityDirectories(priorityDirectoryRows([session]), { color: true })).toContain(color + "Original")
+  const plain = formatListing([session], { color: false })
+  expect(plain).not.toContain("\x1b")
+  expect(formatListing([{ ...session, client: "opencode" }], { color: true })).toContain("\x1b[37mOriginal")
 })
 
 function input() {

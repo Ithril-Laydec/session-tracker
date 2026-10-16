@@ -1,4 +1,5 @@
 import { clientOf, sessionKey } from "./client"
+import { codexThreadColor } from "./codex/thread-color"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -76,6 +77,11 @@ export const lifecycleLabel = (lifecycle: ListingRow["lifecycle"]) => lifecycle 
 const activityIcons = { working: "▶", stopped: "■", asking: "?" } as const
 const terminalIcons = { open: "●", closed: "" } as const
 
+function sessionTitleColor(row: ListingRow): string {
+  const color = clientOf(row) === "codex" ? codexThreadColor(row.sessionID) : undefined
+  return color ? (row.lifecycle === "archived" ? `2;${color}` : color) : row.lifecycle === "archived" ? "2" : "37"
+}
+
 /** States retain their width first; title and directory share the remaining cells. */
 function columnWidths(available: number, priority: boolean): number[] {
   const states = [1, 1, 8, ...(priority ? [5] : [])]
@@ -126,7 +132,7 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
     const time = formatActivityTime(row.lastActivityAt, options.now)
     const stateColor = row.lifecycle === "open" ? "32" : row.lifecycle === "archived" ? "2" : "34"
     const activityColor = row.activity === "working" ? "31" : row.activity === "asking" ? "33" : row.activity === "stopped" ? "32" : "90"
-    const titleColor = row.lifecycle === "archived" ? "2" : "37"
+    const titleColor = sessionTitleColor(row)
     const projectColor = options.cwd && resolve(row.directory) === resolve(options.cwd) ? "1;36" : "2"
     const decorate = (text: string) => {
       if (!options.color || !selected) return text
@@ -173,7 +179,8 @@ export function formatPriorityDirectories(rows: readonly PriorityDirectory[], op
     const clients = [...new Set(row.sessions.map((session) => clientOf(session)))].sort().map((client) => client === "codex" ? "Codex" : "OpenCode").join("+")
     const title = row.sessions.length === 1 ? row.sessions[0]!.title || "(untitled)" : `${row.sessions.length} conversations`
     const projectColor = options.cwd && row.directory === resolve(options.cwd) ? "1;36" : "2"
-    const text = lead + cells([String(row.priority), title, compactPath(row.directory), clients], ["36", "37", projectColor, "2"])
+    const titleColor = row.sessions.length === 1 ? sessionTitleColor(row.sessions[0]!) : "37"
+    const text = lead + cells([String(row.priority), title, compactPath(row.directory), clients], ["36", titleColor, projectColor, "2"])
     if (!selected || !options.color) return text
     const background = "\x1b[48;5;234m"
     return background + text.replaceAll("\x1b[0m", "\x1b[0m" + background)
