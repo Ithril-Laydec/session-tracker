@@ -8,6 +8,20 @@ const directories: string[] = []
 afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }) })
 const launcher = resolve(import.meta.dir, "codex-tracked")
 
+test.each([
+  ["--yolo", "-c", "disable_paste_burst=true"],
+  ["--no-daemon", "resume", "--yolo", "thread-id"],
+])("local launches disable burst-paste detection for co and st (%j)", (...args) => {
+  const f = fixture()
+  const result = spawnSync(f.launcher, args, {
+    env: { ...f.env, TRACKER_TEST_MODE: "passthrough" }, encoding: "utf8",
+  })
+  expect(result.status).toBe(0)
+  const actual = JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))
+  expect(actual.slice(0, 2)).toEqual(["-c", "tui.disable_paste_burst=true"])
+  expect(actual.slice(2)).toEqual(args.includes("--no-daemon") ? args : ["--no-daemon", ...args])
+})
+
 function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, "codex-tracked")
@@ -195,7 +209,7 @@ for (const [mode, status] of [["normal", 0], ["error", 7], ["signal", 143], ["cr
   test(`launcher restores exact tty modes and terminal protocols after ${mode}`, () => {
     const actual = runPTY(mode)
     expect(actual.result).toEqual({ exact: true, status, childDead: true, cleanup: true })
-    expect(actual.args).toEqual(["--no-daemon", "resume", "id with spaces"])
+    expect(actual.args).toEqual(["-c", "tui.disable_paste_burst=true", "--no-daemon", "resume", "id with spaces"])
     expect(actual.finish !== null).toBe(mode === "normal")
     expect(actual.privateOutput).toBe(false)
   })
@@ -248,7 +262,7 @@ test("launcher resets enhanced keyboard reporting in both screens despite unmatc
 
 test("launcher does not duplicate --no-daemon and keeps literal argv", () => {
   expect(runPTY("normal", ["--no-daemon", "resume", "literal $(date); ' quote"]).args)
-    .toEqual(["--no-daemon", "resume", "literal $(date); ' quote"])
+    .toEqual(["-c", "tui.disable_paste_burst=true", "--no-daemon", "resume", "literal $(date); ' quote"])
 })
 
 test("resume bootstraps the exact native child without using or contaminating its terminal", () => {
@@ -306,5 +320,5 @@ test("resume without a terminal passes through without a bootstrap process", () 
   expect(result.stdout).toBe("native output\n")
   expect(existsSync(f.env.TRACKER_TEST_BOOTSTRAP)).toBe(false)
   expect(existsSync(f.env.TRACKER_TEST_EXIT)).toBe(false)
-  expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))).toEqual(["--no-daemon", "resume", "thread-id"])
+  expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))).toEqual(["-c", "tui.disable_paste_burst=true", "--no-daemon", "resume", "thread-id"])
 })

@@ -135,6 +135,10 @@ def main():
         os.execv(native, [native, *arguments])
     if "--no-daemon" not in arguments:
         arguments = ["--no-daemon", *arguments]
+    # SparkType sends text followed by Enter. Apply this to every local TUI,
+    # including st/resume and restored sessions, not just the shell's co alias.
+    # Prepend so an explicit tui.disable_paste_burst override still wins.
+    arguments = ["-c", "tui.disable_paste_burst=true", *arguments]
     if not os.isatty(0) or not os.isatty(1):
         os.execv(native, [native, *arguments])
 

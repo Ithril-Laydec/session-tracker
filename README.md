@@ -225,6 +225,13 @@ con Kitty. Los demás subcomandos se delegan al binario nativo. En los dotfiles,
 el alias `codex` apunta a este wrapper; no se sustituye el ejecutable instalado.
 `st` y `ws-restore` también usan el wrapper.
 
+Para todas las TUIs locales, el wrapper añade
+`-c tui.disable_paste_burst=true`: desactiva la detección de pegado por ráfagas
+para el texto seguido de Enter que envía SparkType. Se aplica tanto al abrir
+con `co` como al reanudar desde `st` o restaurar sesiones. Una opción explícita
+posterior con la misma clave tiene precedencia; los procesos ya abiertos
+conservan su configuración hasta el próximo arranque.
+
 El auxiliar de cierre tiene un plazo de ocho segundos y utiliza la misma API
 nativa y el mismo bloqueo que el resto del tracker. Si falla, la shell queda
 utilizable y muestra un aviso de que la conversación podría volver a recuperarse.
