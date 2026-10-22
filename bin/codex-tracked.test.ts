@@ -9,9 +9,9 @@ afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recur
 const launcher = resolve(import.meta.dir, "codex-tracked")
 
 test.each([
-  ["--yolo", "-c", "disable_paste_burst=true"],
-  ["--no-daemon", "resume", "--yolo", "thread-id"],
-])("local launches disable burst-paste detection for co and st (%j)", (...args) => {
+  { args: ["--yolo", "-c", "disable_paste_burst=true"] },
+  { args: ["--no-daemon", "resume", "--yolo", "thread-id"] },
+])("local launches disable burst-paste detection for co and st (%j)", ({ args }: { args: readonly string[] }) => {
   const f = fixture()
   const result = spawnSync(f.launcher, args, {
     env: { ...f.env, TRACKER_TEST_MODE: "passthrough" }, encoding: "utf8",

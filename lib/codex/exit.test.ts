@@ -53,7 +53,7 @@ test("a clean native exit closes only its bound root and retires presence", asyn
 test("SessionEnd preserves open until clean finalization, then late hooks cannot reopen it", async () => {
   const f = await fixture()
   const hookPorts: CodexHookPorts = {
-    binding: async () => binding, root: f.ports.root, resolve: (_database, id) => id,
+    binding: async () => binding, alive: async () => false, root: f.ports.root, resolve: (_database, id) => id,
     open: async () => { throw new Error("A late hook reopened the terminal") }, now: () => 1,
   }
   const hook = (hook_event_name: string) => handleCodexHook({ hook_event_name, session_id: "root", cwd: "/work" }, { env: f.env, ports: hookPorts })

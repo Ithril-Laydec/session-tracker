@@ -215,7 +215,7 @@ test("a real hook following bootstrap replaces initial idle with its live activi
   const bootstrap = f.run()
   await opening.promise
   const hook = handleCodexHook({ session_id: ID, cwd: "/project", transcript_path: "/root.jsonl", hook_event_name: "UserPromptSubmit", turn_id: "turn" }, {
-    env: f.env, ports: { ...f.ports, binding: async () => f.binding, resolve: () => ID },
+    env: f.env, ports: { ...f.ports, binding: async () => f.binding, alive: async () => true, resolve: () => ID },
   })
   release.resolve()
   expect(await bootstrap).toBe(true)

@@ -1,4 +1,5 @@
 import { readFile, unlink } from "node:fs/promises"
+import { isDeepStrictEqual } from "node:util"
 import type { RootCatalogRow } from "../catalog"
 import { withFileLock } from "../file-lock"
 import { type StoredTrackerState } from "../model"
@@ -7,11 +8,12 @@ import { getCodexRootSession, resolveCodexHookThread } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
 import { isQuestionReply, parseCodexHook, reduceHookActivity } from "./hook-state"
-import { ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
+import { bindingAlive, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimeInstance,
   runtimePaths, writeRuntime, type CodexBinding, type CodexRuntime } from "./runtime"
 
 export interface CodexHookPorts {
   binding(): Promise<CodexBinding | undefined>
+  alive(binding: CodexBinding): Promise<boolean>
   root(database: string, sessionID: string): RootCatalogRow | undefined
   resolve(database: string, sessionID: string, transcript?: string): string | undefined
   open(database: string, home: string, sessionID: string, interaction: boolean): Promise<StoredTrackerState>
@@ -19,6 +21,7 @@ export interface CodexHookPorts {
 }
 const defaultPorts: CodexHookPorts = {
   binding: findCodexBinding,
+  alive: bindingAlive,
   root: getCodexRootSession,
   resolve: resolveCodexHookThread,
   open: (databasePath, home, sessionID, interaction) => updateCodexState({
@@ -45,10 +48,13 @@ export async function handleCodexHook(input: unknown, options: {
   await ensureRuntime(directory)
   await withFileLock(paths.lock, async () => {
     const previous = await readRuntime(paths.state)
+    const database = defaultCodexDatabasePath(env)
     if (hook.hook_event_name === "SessionEnd") {
-      if (previous?.sessionID === hook.session_id) {
+      if (previous?.sessionID === hook.session_id
+        && ports.resolve(database, hook.session_id, hook.transcript_path) === hook.session_id) {
         // SessionEnd alone is ambiguous. Keep the exact binding for the wrapper's
-        // verified clean-exit finalizer, and prevent queued hooks from reviving it.
+        // verified clean-exit finalizer. A child may share the root's session ID,
+        // so its transcript must never retire the principal's presence.
         await writeRuntime(paths.state, { ...previous, ended: true })
         await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error
@@ -56,17 +62,23 @@ export async function handleCodexHook(input: unknown, options: {
       }
       return
     }
-    if (previous?.closedExplicitly || previous?.exitIntent === "keep"
-      || (previous?.ended && previous.sessionID === hook.session_id)) return
-    const database = defaultCodexDatabasePath(env)
+    if (previous?.closedExplicitly || previous?.exitIntent === "keep") return
+    const starting = hook.hook_event_name === "SessionStart" && hook.source !== "compact"
+    const recovering = previous?.ended === true && previous.sessionID === hook.session_id
+    // SessionEnd is a presence hint, not a permanent ban on this conversation.
+    // Only a validated new prompt or normal start in the same live TUI recovers
+    // it; delayed tools, compaction and explicit exit intents cannot do so.
+    const recoveryStart = starting && (hook.source === "startup" || hook.source === "resume")
+    if (recovering && hook.hook_event_name !== "UserPromptSubmit" && !recoveryStart) return
     // Tool hooks use the tree ID even for subagents. Validate the exact native
     // rollout path in addition to rejecting agent_id; never read transcript contents.
-    if (hook.hook_event_name !== "SessionStart"
+    if ((hook.hook_event_name !== "SessionStart" || recovering)
       && ports.resolve(database, hook.session_id, hook.transcript_path) !== hook.session_id) return
+    if (recovering && (!isDeepStrictEqual(previous.binding, binding) || !await ports.alive(binding))) return
     // Empty new sessions may not be persisted yet. The next hook retries without polling.
     const root = ports.root(database, hook.session_id)
     if (!root) return
-    const starting = hook.hook_event_name === "SessionStart" && hook.source !== "compact"
+    if (recovering && root.degraded) return
     if (previous && previous.sessionID !== hook.session_id && !starting && hook.hook_event_name !== "UserPromptSubmit") return
     const same = previous?.sessionID === hook.session_id ? previous : undefined
     // Codex caps Interrupt hooks at three seconds. A later regular hook can bind
@@ -87,6 +99,7 @@ export async function handleCodexHook(input: unknown, options: {
     }
     const activity = reduceHookActivity(same, hook)
     if (!activity) return
+    if (recovering && !await ports.alive(binding)) return
     const runtime: CodexRuntime = {
       schemaVersion: 1, sessionID: hook.session_id, binding, ...activity, opened: true,
     }

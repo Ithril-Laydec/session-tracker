@@ -207,8 +207,15 @@ identificado la conversación.
 
 El hook [`SessionEnd`](https://learn.chatgpt.com/docs/hooks#sessionend) puede
 aparecer por varios motivos y no permite distinguir por sí solo un cierre manual.
-Retira la presencia y conserva la identidad temporal hasta que el launcher confirme
-la salida. Las señales externas, cerrar Kitty, un crash o un apagón conservan la
+Sólo retira la presencia si su transcript coincide con el registrado para la raíz;
+un hijo puede compartir su `session_id`, pero no puede finalizar la observación
+principal. Conserva la identidad temporal hasta que el launcher confirme la salida.
+Si una TUI viva quedó marcada como finalizada, un `UserPromptSubmit` de esa raíz
+o un `SessionStart` de tipo `startup`/`resume`, con transcript e identidad de proceso
+verificados, recupera su presencia. Las herramientas pendientes y la compactación
+no la recuperan; los marcadores de `!archive`, `!stash`, `!keep` y del cierre normal
+confirmado tienen prioridad y nunca se revierten por esta vía.
+Las señales externas, cerrar Kitty, un crash o un apagón conservan la
 intención de recuperar, igual que `!keep`. `!archive`/`!stash` guardan el cierre
 antes de terminar el proceso; los hooks pendientes no lo revierten. `Tab` en `st` sólo cambia la
 organización, sin cerrar la terminal ni modificar el archivado nativo de Codex.
@@ -408,8 +415,11 @@ Abrir una nueva TUI y revisar **`/hooks`** para habilitar/confiar los hooks del
 plugin. Instalarlo no equivale a autorizar sus hooks. Si ya había una shell con
 el alias anterior, `source ~/.bash_aliases` recoge el wrapper de los dotfiles.
 Tras cambiar una copia fuente, Codex puede necesitar reinstalación del plugin
-para renovar su caché; probarlo desde una TUI nueva. Una conversación ya abierta
-no se reinicia ni recibe automáticamente hooks que no tenía cargados.
+para renovar su caché. Reinstalar la misma versión con `codex plugin add
+session-tracker@personal` sustituye el código en la misma ruta: los hooks ya
+cargados ejecutan ese código actualizado en su siguiente invocación, sin cerrar
+la TUI. Un cambio de versión o de las definiciones de hooks requiere cargarlas
+de nuevo; una conversación abierta no recibe automáticamente hooks que no tenía.
 
 ### Activar OpenCode
 

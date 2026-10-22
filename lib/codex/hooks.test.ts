@@ -22,6 +22,7 @@ async function setup() {
   let stored = { ...row }
   const ports: CodexHookPorts = {
     binding: async () => binding,
+    alive: async () => true,
     root: (_db, id) => id === "root" ? stored : undefined,
     resolve: (_db, id, transcript) => id === "root" && transcript === "/root.jsonl" ? id : undefined,
     open: async (_db, _home, id, interaction) => {
@@ -241,15 +242,187 @@ test("child events cannot modify principal activity", async () => {
   expect((await s.snapshot()).observation.activity).toBe("working")
   expect(s.calls).toEqual(["root"])
 })
-test("session end removes presence and preserves the binding and recovery intent for finalization", async () => {
+test("foreign or unidentified session ends cannot remove the root's presence", async () => {
+  for (const extras of [
+    { transcript_path: "/child.jsonl" },
+    { transcript_path: "/unknown.jsonl" },
+    { transcript_path: null },
+    { transcript_path: undefined },
+    { agent_id: "child" },
+    { session_id: "child" },
+  ]) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    const before = await readFile(s.paths.state, "utf8")
+    await s.hook("SessionEnd", extras)
+    expect(await readFile(s.paths.state, "utf8")).toBe(before)
+    expect((await s.snapshot()).observation.activity).toBe("working")
+    await s.hook("UserPromptSubmit", { turn_id: "two" })
+    expect((await s.snapshot()).observation.activity).toBe("working")
+    expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ turnID: "two" })
+    expect(s.calls).toEqual(["root"])
+  }
+})
+test("a verified root end removes presence and preserves finalization without background revival", async () => {
   const s = await setup()
   await s.hook("SessionStart")
   await s.hook("SessionEnd")
   expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
   expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ sessionID: "root", binding, ended: true })
-  for (const event of ["PostToolUse", "UserPromptSubmit", "SessionStart"]) await s.hook(event)
+  for (const [event, extras] of [
+    ["PostToolUse", {}], ["Stop", {}], ["Interrupt", {}], ["PermissionRequest", {}],
+    ["PreCompact", { trigger: "auto" }], ["PostCompact", { trigger: "auto" }],
+    ["SessionStart", { source: "compact" }],
+  ] as const) {
+    await s.hook(event, extras)
+    expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+    expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ ended: true })
+  }
   expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+  expect(s.stored.terminal).toBe("open")
   expect(s.calls).toEqual(["root"])
+})
+test("a verified root prompt recovers an ended live TUI and clears stale question state", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await s.hook("PreToolUse", { turn_id: "one", tool_name: "request_user_input_async", tool_use_id: "old-question" })
+  await s.hook("SessionEnd")
+  s.organize("archived")
+  const checked: CodexBinding[] = []
+  s.ports.alive = async (value) => { checked.push(value); return true }
+  await s.hook("UserPromptSubmit", { turn_id: "two" })
+  expect(checked).toContainEqual(binding)
+  expect((await s.snapshot()).observation).toMatchObject({ activity: "working", lifecycle: "open", terminal: "open" })
+  const runtime = JSON.parse(await readFile(s.paths.state, "utf8"))
+  expect(runtime).toMatchObject({ sessionID: "root", binding, turnID: "two" })
+  expect(runtime).not.toHaveProperty("ended")
+  expect(runtime).not.toHaveProperty("pendingQuestions")
+})
+test("verified startup and resume events recover an ended live root with idle activity", async () => {
+  for (const source of ["startup", "resume"]) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "old" })
+    await s.hook("SessionEnd")
+    const checked: CodexBinding[] = []
+    s.ports.alive = async (value) => { checked.push(value); return true }
+    await s.hook("SessionStart", { source })
+    expect(checked).toContainEqual(binding)
+    expect((await s.snapshot()).observation).toMatchObject({ activity: "stopped", terminal: "open" })
+    expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("ended")
+  }
+})
+test("foreign prompts and unverified starts cannot recover an ended root", async () => {
+  for (const [event, extras] of [
+    ["UserPromptSubmit", { transcript_path: "/child.jsonl" }],
+    ["UserPromptSubmit", { transcript_path: undefined }],
+    ["UserPromptSubmit", { agent_id: "child" }],
+    ["SessionStart", { source: "resume", transcript_path: "/child.jsonl" }],
+    ["SessionStart", { source: "startup", transcript_path: "/unknown.jsonl" }],
+    ["SessionStart", { source: "resume", transcript_path: undefined }],
+    ["SessionStart", { source: "compact" }],
+    ["SessionStart", { source: "unknown" }],
+    ["SessionStart", {}],
+  ] as const) {
+    const s = await setup()
+    await s.hook("SessionStart")
+    await s.hook("SessionEnd")
+    const before = await readFile(s.paths.state, "utf8")
+    await s.hook(event, extras)
+    expect(await readFile(s.paths.state, "utf8")).toBe(before)
+    expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+    expect(s.calls).toEqual(["root"])
+    await s.hook("UserPromptSubmit", { turn_id: "new-root-turn" })
+    expect((await s.snapshot()).observation.activity).toBe("working")
+  }
+})
+test("a dead or recycled process identity cannot recover ended presence", async () => {
+  for (const [event, extras] of [
+    ["UserPromptSubmit", { turn_id: "new-root-turn" }],
+    ["SessionStart", { source: "startup" }],
+    ["SessionStart", { source: "resume" }],
+  ] as const) {
+    const s = await setup()
+    await s.hook("SessionStart")
+    await s.hook("SessionEnd")
+    const before = await readFile(s.paths.state, "utf8")
+    const checked: CodexBinding[] = []
+    s.ports.alive = async (value) => { checked.push(value); return false }
+    await s.hook(event, extras)
+    expect(checked).toContainEqual(binding)
+    expect(await readFile(s.paths.state, "utf8")).toBe(before)
+    expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+    expect(s.calls).toEqual(["root"])
+  }
+})
+test("a live current process cannot recover ended state owned by a different binding", async () => {
+  for (const previousBinding of [
+    { ...binding, process: { ...binding.process, startTicks: "8001" } },
+    { ...binding, process: { ...binding.process, bootID: "previous-boot" } },
+    { ...binding, kitty: { ...binding.kitty!, pid: 101 } },
+  ]) {
+    const s = await setup()
+    await s.hook("SessionStart")
+    await s.hook("SessionEnd")
+    await writeRuntime(s.paths.state, {
+      schemaVersion: 1, sessionID: "root", binding: previousBinding, activity: "stopped", opened: true, ended: true,
+    })
+    const before = await readFile(s.paths.state, "utf8")
+    s.ports.alive = async () => true
+    for (const [event, extras] of [
+      ["UserPromptSubmit", { turn_id: "new-root-turn" }], ["SessionStart", { source: "resume" }],
+    ] as const) {
+      await s.hook(event, extras)
+      expect(await readFile(s.paths.state, "utf8")).toBe(before)
+      expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+      expect(s.calls).toEqual(["root"])
+    }
+  }
+})
+test("process death during a durable reopen cannot publish recovered presence", async () => {
+  for (const [event, extras] of [
+    ["UserPromptSubmit", { turn_id: "new-root-turn" }], ["SessionStart", { source: "resume" }],
+  ] as const) {
+    const s = await setup()
+    await s.hook("SessionStart")
+    await s.hook("SessionEnd")
+    s.organize("archived")
+    const before = await readFile(s.paths.state, "utf8")
+    let alive = true
+    const checks: boolean[] = []
+    s.ports.alive = async () => { checks.push(alive); return alive }
+    const open = s.ports.open
+    s.ports.open = async (...args) => {
+      const stored = await open(...args)
+      alive = false
+      return stored
+    }
+    await s.hook(event, extras)
+    expect(checks).toEqual([true, false])
+    expect(s.calls).toEqual(["root", "root"])
+    expect(await readFile(s.paths.state, "utf8")).toBe(before)
+    expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+  }
+})
+test("explicit close and keep intent take precedence over ended-session recovery", async () => {
+  for (const intent of [{ closedExplicitly: true }, { exitIntent: "keep" as const }]) {
+    const s = await setup()
+    await s.hook("SessionStart")
+    await s.hook("SessionEnd")
+    await writeRuntime(s.paths.state, {
+      schemaVersion: 1, sessionID: "root", binding, activity: "stopped", opened: true, ended: true, ...intent,
+    })
+    const before = await readFile(s.paths.state, "utf8")
+    for (const [event, extras] of [
+      ["UserPromptSubmit", { turn_id: "new-root-turn" }],
+      ["SessionStart", { source: "startup" }],
+      ["SessionStart", { source: "resume" }],
+    ] as const) {
+      await s.hook(event, extras)
+      expect(await readFile(s.paths.state, "utf8")).toBe(before)
+      expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+      expect(s.calls).toEqual(["root"])
+    }
+  }
 })
 test("late hooks after an explicit close cannot reopen the conversation", async () => {
   const s = await setup()
