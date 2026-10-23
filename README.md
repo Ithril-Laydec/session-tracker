@@ -237,6 +237,9 @@ la misma ventana, con las opciones del alias `co`. Al salir vuelve al programa
 anterior; no envía texto ni Enter a una shell o TUI existente. El enlace cubre
 solo el comando y conserva sus colores; el subrayado aparece al pasar el ratón.
 Fuera de Kitty se imprime texto normal. `NO_COLOR` suprime colores, no el enlace.
+El launcher y la API local de los hooks buscan el ejecutable en `PATH`, con
+fallback a `~/.local/bin/codex` cuando Kitty hereda un entorno de escritorio
+sin las rutas añadidas por la shell.
 
 Para sustituir el bloque nativo de consumo de tokens y reanudación sin duplicarlo,
 el launcher interpone una PTY solo en stdout. Stdin y stderr conservan su terminal

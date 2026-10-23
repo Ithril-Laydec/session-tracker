@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { createInterface } from "node:readline"
-import { basename, dirname } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { homedir } from "node:os"
 import { record } from "../model"
 import { codexHome as defaultHome, defaultCodexDatabasePath } from "./paths"
 
@@ -24,7 +25,11 @@ export async function openCodexRpc(options: CodexRpcOptions = {}): Promise<Codex
   const databasePath = options.databasePath ?? defaultCodexDatabasePath({ ...env, CODEX_HOME: home })
   if (basename(databasePath) !== "state_5.sqlite") throw new Error("La API de Codex requiere su archivo nativo state_5.sqlite")
   const timeoutMs = options.timeoutMs ?? 2_000
-  const child: ChildProcessWithoutNullStreams = spawn(options.executable ?? "codex", [
+  // Hooks inherit Kitty's desktop PATH, which may omit the user install.
+  // Resolve with the supplied environment and retain explicit overrides.
+  const executable = options.executable ?? Bun.which("codex", { PATH: env.PATH })
+    ?? Bun.which(join(env.HOME || homedir(), ".local", "bin", "codex")) ?? "codex"
+  const child: ChildProcessWithoutNullStreams = spawn(executable, [
     "app-server", "--stdio", "-c", "analytics.enabled=false", "-c", "features.daemon_auto_start=false",
   ], {
     cwd: home,

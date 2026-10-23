@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openCodexRpc } from "./rpc"
@@ -13,6 +13,26 @@ function server(body: string) {
   chmodSync(executable, 0o700)
   return { codexHome: home, databasePath: join(home, "state_5.sqlite"), executable, timeoutMs: 1000 }
 }
+
+test.each([false, true])("RPC resolves Codex with desktop PATH, preserving PATH precedence (%s)", async (onPath) => {
+  const options = server(`
+    createInterface({input:process.stdin}).on("line",line=>{
+      const m=JSON.parse(line); if(m.id)process.stdout.write(JSON.stringify({id:m.id,result:{executable:process.argv[1]}})+"\\n");
+    });
+  `)
+  const localBin = join(options.codexHome, ".local", "bin")
+  const pathBin = join(options.codexHome, "path-bin")
+  mkdirSync(localBin, { recursive: true }); mkdirSync(pathBin)
+  copyFileSync(options.executable, join(localBin, "codex"))
+  if (onPath) copyFileSync(options.executable, join(pathBin, "codex"))
+  const rpc = await openCodexRpc({ ...options, executable: undefined,
+    env: { HOME: options.codexHome, PATH: pathBin },
+  })
+  try {
+    const result = await rpc.request<{ executable: string }>("probe", {})
+    expect(result.executable).toBe(join(onPath ? pathBin : localBin, "codex"))
+  } finally { await rpc.close() }
+})
 
 test("stdio RPC initializes once, ignores events, binds storage and closes its process", async () => {
   const options = server(`
