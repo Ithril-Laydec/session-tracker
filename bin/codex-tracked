@@ -143,7 +143,8 @@ def closed_summary(identity):
         if isinstance(color, str) and re.fullmatch(r"38;2;\d{1,3};\d{1,3};\d{1,3}", color) and colored:
             title = f"\x1b[{color}m{title}\x1b[0m"
             session_id = f"\x1b[{color}m{session_id}\x1b[0m"
-        prefix = ("\x1b[90mAuto-archived.\x1b[0m\n" if colored else "Auto-archived.\n") if state.get("autoArchived") is True else ""
+        archive_label = "Auto-archived." if state.get("autoArchived") is True else "Archived." if state.get("manualArchived") is True else ""
+        prefix = (f"\x1b[90m{archive_label}\x1b[0m\n" if colored else f"{archive_label}\n") if archive_label else ""
         command = f"co resume {session_id}"
         if os.environ.get("KITTY_WINDOW_ID") and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", resume_id):
             command = f"\x1b]8;;codex-session:///{resume_id}\x1b\\{command}\x1b]8;;\x1b\\"
@@ -307,6 +308,12 @@ def main():
     mode = local_tui_mode(arguments)
     if mode is None:
         os.execv(native, [native, *arguments])
+    # Shell escapes (!archive/!stash/!keep) and hooks inherit this environment.
+    # Desktop launchers need the user commands too, not just a native fallback.
+    local_bin = str(Path.home() / ".local" / "bin")
+    inherited_path = os.environ.get("PATH", os.defpath)
+    if local_bin not in inherited_path.split(os.pathsep):
+        os.environ["PATH"] = inherited_path + os.pathsep + local_bin
     if "--no-daemon" not in arguments:
         arguments = ["--no-daemon", *arguments]
     # SparkType sends text followed by Enter. Apply this to every local TUI,

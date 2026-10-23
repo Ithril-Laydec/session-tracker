@@ -46,6 +46,7 @@ test.each(intents)("%s is committed and marked before exit", async (intent) => {
   const exit = f.ports.exit
   f.ports.exit = async (binding) => {
     const runtime = await readRuntime(f.files.state)
+    expect(runtime?.manualArchived).toBe(intent === "archived")
     if (intent === "keep") {
       expect(runtime?.exitIntent).toBe("keep")
       expect(runtime?.closedExplicitly).toBeUndefined()

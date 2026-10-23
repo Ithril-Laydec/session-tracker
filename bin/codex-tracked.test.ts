@@ -37,6 +37,20 @@ test.each([
   expect(actual.slice(2)).toEqual(args.includes("--no-daemon") ? args : ["--no-daemon", ...args])
 })
 
+test("desktop launches expose manual tracker commands to child shells", () => {
+  const f = fixture()
+  const localBin = join(f.home, ".local", "bin")
+  mkdirSync(localBin, { recursive: true })
+  for (const command of ["archive", "stash", "keep"]) {
+    writeFileSync(join(localBin, command), `#!/bin/sh\necho mock-${command}\n`, { mode: 0o700 })
+  }
+  const result = spawnSync(f.launcher, ["resume", "thread-id"], {
+    env: { ...f.env, HOME: f.home, PATH: `${f.home}:/usr/bin:/bin`, TRACKER_TEST_MODE: "manual-commands" }, encoding: "utf8",
+  })
+  expect(result.status).toBe(0)
+  expect(result.stdout).toBe("mock-archive\nmock-stash\nmock-keep\n")
+})
+
 function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false, kittyLinks = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, "codex-tracked")
@@ -48,6 +62,8 @@ with open(os.environ['TRACKER_TEST_ARGUMENTS'],'w') as f: json.dump(sys.argv[1:]
 mode=os.environ.get('TRACKER_TEST_MODE','normal')
 if mode=='passthrough':
     print('native output'); sys.exit(0)
+if mode=='manual-commands':
+    os.execv('/bin/bash', ['bash', '-c', 'archive && stash && keep'])
 tty.setraw(0)
 if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 os.write(1,b'\\x1b[?1049h\\x1b[?2004h\\x1b[>1u')
@@ -66,6 +82,7 @@ if mode.startswith(('archive-title','normal-title')):
         'binding':{'process':{'pid':os.getpid(),'startTicks':ticks,'bootID':boot}},
         'closedExplicitly':mode.startswith('archive-title'),'autoArchived':mode=='archive-title','exitTitle':'Título de prueba','exitColor':'38;2;148;226;213'}
     if mode=='archive-title-foreign': state['binding']['process']['bootID']='old-boot'
+    if mode=='archive-title-manual': state['manualArchived']=True
     if mode=='archive-title-unsafe': state['exitTitle']='Título\\x1b[31m\\ninyectado\\x1b]0;evil\\x07'
     (directory/('.codex-%d-%s.state' % (os.getpid(),ticks))).write_text(json.dumps(state))
     time.sleep(.05)
@@ -387,6 +404,15 @@ test("archived exit prints the conversation in its Codex identity color after re
   expect(actual.output).toContain(`\x1b[90mAuto-archived.\x1b[0m\r\nco resume \x1b[${color}m00000000-0000-0000-0000-000000000001\x1b[0m\r\n${title}`)
   expect(actual.output.indexOf(title)).toBeGreaterThan(actual.output.lastIndexOf("\x1b[?1049l"))
   expect(actual.finish).toBeNull()
+})
+
+test("manual archive prints Archived in the same gray and respects NO_COLOR", () => {
+  const actual = runPTY("archive-title-manual", ["--yolo"])
+  expect(actual.output).toContain("\x1b[90mArchived.\x1b[0m\r\nco resume ")
+  expect(actual.output).not.toContain("Auto-archived.")
+  const plain = runPTY("archive-title-manual", ["--yolo"], { noColor: true })
+  expect(plain.output).toContain("Archived.\r\nco resume ")
+  expect(plain.output).not.toContain("\x1b[90m")
 })
 
 test("exit title ignores foreign process state and strips terminal controls from titles", () => {

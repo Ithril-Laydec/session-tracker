@@ -191,6 +191,10 @@ después solicitan el cierre del proceso Codex comprobado mediante su identidad
 de proceso. Si la escritura falla, no lo cierran. El prefijo `!` ejecuta el
 comando local; no envía al modelo una petición de archivado. En OpenCode siguen
 siendo **`/archive` y `/stash`**, con su comportamiento anterior.
+El launcher añade `~/.local/bin` al entorno de las TUI cuando falta, también
+al abrirlas desde un enlace de Kitty. Así los comandos manuales se resuelven
+sin depender de una shell interactiva. Las sesiones ya abiertas deben volver
+a iniciarse para heredar el entorno actualizado.
 
 La skill compartida [`auto-archive`](../../skills/auto-archive/SKILL.md) permite
 pedir el archivado al terminar un trabajo, por ejemplo `commit, deploy y archive`
@@ -224,7 +228,9 @@ co resume <ID>
 
 El ID y el título usan el color de identidad compartido con `st` (Codex 0.163.0,
 Catppuccin Mocha). Solo el cierre solicitado por la skill auto-archive antepone
-`Auto-archived.` en gris; no se deduce del estado archivado de la conversación.
+`Auto-archived.` en gris. El comando manual `!archive` antepone `Archived.` en
+el mismo gris. Estos avisos dependen de la acción de cierre, no se deducen del
+estado archivado de la conversación.
 Respeta `NO_COLOR` y elimina controles del título. El cierre normal obtiene el
 título actualizado del catálogo nativo; los cierres explícitos lo guardan antes
 de terminar el proceso. Solo se utiliza el estado de la identidad del proceso

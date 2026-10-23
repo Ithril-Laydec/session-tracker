@@ -86,6 +86,7 @@ export async function closeCodexConversation(intent: CodexExitIntent, options: {
     await writeRuntime(paths.state, {
       schemaVersion: 1, sessionID: id, binding, activity: "stopped", opened: true,
       exitTitle: root.title, exitColor: codexThreadColor(id),
+      manualArchived: intent === "archived",
       ...(intent === "keep" ? { exitIntent: "keep" as const } : { closedExplicitly: true }),
     })
     await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error })
