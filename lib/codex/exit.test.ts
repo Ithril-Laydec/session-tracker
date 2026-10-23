@@ -55,6 +55,7 @@ test("SessionEnd preserves open until clean finalization, then late hooks cannot
   const hookPorts: CodexHookPorts = {
     binding: async () => binding, alive: async () => false, root: f.ports.root, resolve: (_database, id) => id,
     open: async () => { throw new Error("A late hook reopened the terminal") }, now: () => 1,
+    archive: async () => { throw new Error("Unexpected archive") },
   }
   const hook = (hook_event_name: string) => handleCodexHook({ hook_event_name, session_id: "root", cwd: "/work" }, { env: f.env, ports: hookPorts })
   await hook("SessionEnd")

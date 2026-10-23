@@ -5,6 +5,7 @@ import { join } from "node:path"
 import type { RootCatalogRow } from "../catalog"
 import { handleCodexHook, type CodexHookPorts } from "./hooks"
 import { parseCodexHook, reduceHookActivity } from "./hook-state"
+import { requestAutoArchive } from "./auto-archive"
 import { runtimeDirectory, runtimePaths, writeRuntime, type CodexBinding } from "./runtime"
 
 const dirs: string[] = []
@@ -31,6 +32,11 @@ async function setup() {
       return { schemaVersion: 1, sessionID: id, lifecycle: stored.lifecycle, terminal: "open", priority: stored.priority }
     },
     now: () => 100,
+    archive: async (_db, _home, id) => {
+      calls.push(`archive:${id}`)
+      stored = { ...stored, lifecycle: "archived" }
+      return { schemaVersion: 1, sessionID: id, lifecycle: "archived", terminal: stored.terminal ?? undefined, priority: stored.priority }
+    },
   }
   const hook = (event: string, extras = {}) => handleCodexHook({ session_id: "root", cwd: "/work", transcript_path: "/root.jsonl", hook_event_name: event, ...extras }, { env, ports })
   const paths = runtimePaths(runtimeDirectory(env), binding)
@@ -486,4 +492,140 @@ test("question tools produce asking and parser discards private contents", () =>
   expect(reduceHookActivity(undefined, hook)?.activity).toBe("asking")
   expect(hook).not.toHaveProperty("prompt")
   expect(hook).not.toHaveProperty("tool_input")
+})
+
+const finalArchive = { turn_id: "one", last_assistant_message: "Commit y deploy verificados.\n\nAuto-archivando..." }
+async function arm(s: Awaited<ReturnType<typeof setup>>) {
+  await requestAutoArchive({ env: { ...s.env, CODEX_THREAD_ID: "root" }, ports: s.ports })
+}
+
+test("auto-archive waits for the matching final Stop, preserves terminal and is consumed once", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await arm(s)
+  expect(s.stored.lifecycle).toBe("open")
+  await s.hook("PostToolUse", { turn_id: "one" })
+  expect(s.stored.lifecycle).toBe("open")
+  await s.hook("Stop", finalArchive)
+  expect(s.stored).toMatchObject({ lifecycle: "archived", terminal: "open", priority: 0 })
+  expect((await s.snapshot()).observation).toMatchObject({ lifecycle: "archived", terminal: "open", activity: "stopped" })
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("autoArchiveTurnID")
+  await s.hook("Stop", finalArchive)
+  expect(s.calls.filter((call) => call.startsWith("archive:"))).toEqual(["archive:root"])
+  await s.hook("PostToolUse", { turn_id: "one" })
+  expect(s.stored.lifecycle).toBe("archived")
+  await s.hook("UserPromptSubmit", { turn_id: "two" })
+  expect(s.stored.lifecycle).toBe("open")
+})
+
+test("a marker without a request never archives; a missing final marker consumes the request", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await s.hook("Stop", finalArchive)
+  expect(s.stored.lifecycle).toBe("open")
+  await s.hook("PreToolUse", { turn_id: "one" })
+  await arm(s)
+  await s.hook("Stop", { turn_id: "one", last_assistant_message: "Todavía hay un fallo." })
+  await s.hook("Stop", finalArchive)
+  expect(s.stored.lifecycle).toBe("open")
+})
+
+test("interruptions, new prompts, compaction and restarts cancel auto-archive", async () => {
+  for (const [event, extras] of [
+    ["Interrupt", { turn_id: "one" }],
+    ["UserPromptSubmit", { turn_id: "two" }],
+    ["PreCompact", { turn_id: "one", trigger: "auto" }],
+    ["SessionStart", { source: "resume" }],
+    ["SessionEnd", {}],
+  ] as const) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    await arm(s)
+    await s.hook(event, extras)
+    await s.hook("Stop", finalArchive)
+    expect(s.stored.lifecycle).toBe("open")
+    expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("autoArchiveTurnID")
+  }
+})
+
+test("foreign, missing and stale Stop identities cannot consume the root request", async () => {
+  for (const extras of [{ agent_id: "child" }, { transcript_path: "/child.jsonl" },
+    { transcript_path: undefined }, { session_id: "child" }, { turn_id: "older" }, { turn_id: undefined }]) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    await arm(s)
+    await s.hook("Stop", { ...finalArchive, ...extras })
+    expect(s.stored.lifecycle).toBe("open")
+    await s.hook("Stop", finalArchive)
+    expect(s.stored.lifecycle).toBe("archived")
+  }
+})
+
+test("a pending question or dead process prevents auto-archive at Stop", async () => {
+  for (const reason of ["question", "dead", "degraded"]) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    await arm(s)
+    if (reason === "question") await s.hook("PreToolUse", { turn_id: "one", tool_name: "request_user_input_async", tool_use_id: "ask" })
+    if (reason === "dead") s.ports.alive = async () => false
+    if (reason === "degraded") s.ports.root = () => ({ ...s.stored, degraded: true })
+    await s.hook("Stop", finalArchive)
+    expect(s.stored.lifecycle).toBe("open")
+  }
+})
+
+test("failed archive writes never publish archived state and can retry the same Stop", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await arm(s)
+  const archive = s.ports.archive
+  s.ports.archive = async () => { throw new Error("disk full") }
+  await expect(s.hook("Stop", finalArchive)).rejects.toThrow("disk full")
+  expect((await s.snapshot()).observation.lifecycle).toBe("open")
+  s.ports.archive = archive
+  await s.hook("Stop", finalArchive)
+  expect(s.stored.lifecycle).toBe("archived")
+})
+
+test("background hooks cannot transfer an armed request from a different process binding", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await arm(s)
+  const current = JSON.parse(await readFile(s.paths.state, "utf8"))
+  await writeRuntime(s.paths.state, { ...current, binding: { ...binding,
+    process: { ...binding.process, bootID: "previous-boot" } } })
+  await s.hook("PostToolUse", { turn_id: "one" })
+  await s.hook("Stop", finalArchive)
+  expect(s.stored.lifecycle).toBe("open")
+})
+
+test("arming requires a tracked active root with a live matching process and no questions", async () => {
+  for (const patch of [{ turnID: undefined }, { activity: "stopped" }, { ended: true },
+    { closedExplicitly: true }, { exitIntent: "keep" }, { sessionID: "child" },
+    { pendingQuestions: [{ id: "ask", async: true }] },
+    { binding: { ...binding, process: { ...binding.process, bootID: "old-boot" } } }]) {
+    const s = await setup()
+    await s.hook("UserPromptSubmit", { turn_id: "one" })
+    const current = JSON.parse(await readFile(s.paths.state, "utf8"))
+    await writeRuntime(s.paths.state, { ...current, ...patch })
+    await expect(arm(s)).rejects.toThrow("turno activo")
+  }
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  s.ports.alive = async () => false
+  await expect(arm(s)).rejects.toThrow("turno activo")
+  await expect(requestAutoArchive({ env: s.env, ports: s.ports })).rejects.toThrow("conversación Codex local")
+  await expect(requestAutoArchive({ env: { ...s.env, CODEX_THREAD_ID: "child" }, ports: s.ports })).rejects.toThrow("turno activo")
+})
+
+test("Stop parses only the exact final line and does not retain assistant text", () => {
+  const base = { session_id: "root", cwd: "/work", hook_event_name: "Stop" }
+  for (const text of ["Auto-archivando...", "Resumen privado\n\nAuto-archivando...\n"]) {
+    const parsed = parseCodexHook({ ...base, last_assistant_message: text })!
+    expect(parsed.autoArchiveFinal).toBe(true)
+    expect(parsed).not.toHaveProperty("last_assistant_message")
+  }
+  for (const text of ["**Auto-archivando...**", "Auto-archivando...\nMás texto", "Ejemplo: Auto-archivando...", undefined]) {
+    expect(parseCodexHook({ ...base, last_assistant_message: text })?.autoArchiveFinal).toBe(false)
+  }
 })

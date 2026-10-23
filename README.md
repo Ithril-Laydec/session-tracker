@@ -192,6 +192,26 @@ de proceso. Si la escritura falla, no lo cierran. El prefijo `!` ejecuta el
 comando local; no envía al modelo una petición de archivado. En OpenCode siguen
 siendo **`/archive` y `/stash`**, con su comportamiento anterior.
 
+La skill compartida [`auto-archive`](../../skills/auto-archive/SKILL.md) permite
+pedir el archivado al terminar un trabajo, por ejemplo `commit, deploy y archive`
+o `commit, sync y archive`, sin necesidad de escribir `$auto-archive`. El agente
+puede seleccionarla solo cuando el usuario pida archivar la conversación;
+un commit, sync o deploy por sí solo no la activa. El agente verifica el trabajo,
+ejecuta `bin/codex-auto-archive.ts`
+y termina su resumen con una línea literal `Auto-archivando...`.
+
+El helper solo prepara una petición temporal ligada a la conversación principal,
+identidad de proceso y turno activo. El hook `Stop` verifica el transcript nativo,
+turno y marcador final antes de guardar `archived`; mantiene Codex abierto y no
+modifica intención de terminal, prioridad, posición ni archivado nativo. El texto
+final no se persiste en el runtime: solo se deriva un booleano del payload del
+hook. Sin petición previa, el marcador no tiene efecto. Un nuevo prompt,
+interrupción, compactación o inicio/fin de sesión cancela la petición; un Stop
+del turno sin marcador o con preguntas pendientes la descarta. Los subagentes y
+eventos de otros turnos no pueden consumirla. La siguiente interacción explícita
+vuelve a `open`, como en el resto del tracker. Requiere los hooks actualizados y
+habilitados; el helper falla si no puede verificar una TUI local y su turno.
+
 `!keep` guarda `terminal=open` y cierra Codex para que `ws-restore` lo recupere
 la próxima vez. Conserva la organización, prioridad y posición. Confirma la
 escritura antes de salir, y su intención explícita impide que el cierre normal

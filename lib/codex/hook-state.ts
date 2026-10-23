@@ -12,12 +12,13 @@ export interface CodexHook {
   trigger?: string
   /** Async publication acknowledgement; no question or answer contents are retained. */
   questionAccepted?: boolean
+  autoArchiveFinal?: boolean
 }
 
 const events = new Set(["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "Interrupt",
   "PermissionRequest", "PreToolUse", "PostToolUse", "PreCompact", "PostCompact"])
 
-/** Only structural fields are retained: never prompts, tool arguments, or assistant text. */
+/** Retain structural fields and a final-marker boolean, never message contents. */
 export function parseCodexHook(input: unknown): CodexHook | undefined {
   if (!record(input) || typeof input.session_id !== "string"
     || input.agent_id != null
@@ -41,6 +42,8 @@ export function parseCodexHook(input: unknown): CodexHook | undefined {
     ...(typeof input.tool_use_id === "string" ? { tool_use_id: input.tool_use_id } : {}),
     ...(typeof input.trigger === "string" ? { trigger: input.trigger } : {}),
     ...(questionAccepted === undefined ? {} : { questionAccepted }),
+    ...(input.hook_event_name === "Stop" ? { autoArchiveFinal: typeof input.last_assistant_message === "string"
+      && input.last_assistant_message.trimEnd().split(/\r?\n/).at(-1) === "Auto-archivando..." } : {}),
   }
 }
 

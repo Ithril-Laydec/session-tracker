@@ -17,6 +17,7 @@ export interface CodexHookPorts {
   root(database: string, sessionID: string): RootCatalogRow | undefined
   resolve(database: string, sessionID: string, transcript?: string): string | undefined
   open(database: string, home: string, sessionID: string, interaction: boolean): Promise<StoredTrackerState>
+  archive(database: string, home: string, sessionID: string): Promise<StoredTrackerState>
   now(): number
 }
 const defaultPorts: CodexHookPorts = {
@@ -29,6 +30,9 @@ const defaultPorts: CodexHookPorts = {
     update: () => ({ terminal: "open", ...(interaction ? { lifecycle: "open" } : {}) }),
   }),
   now: Date.now,
+  archive: (databasePath, home, sessionID) => updateCodexState({
+    databasePath, codexHome: home, sessionID, update: () => ({ lifecycle: "archived" }),
+  }),
 }
 
 /** Silent, bounded local hooks. Failed observation never changes durable terminal intent. */
@@ -55,7 +59,7 @@ export async function handleCodexHook(input: unknown, options: {
         // SessionEnd alone is ambiguous. Keep the exact binding for the wrapper's
         // verified clean-exit finalizer. A child may share the root's session ID,
         // so its transcript must never retire the principal's presence.
-        await writeRuntime(paths.state, { ...previous, ended: true })
+        await writeRuntime(paths.state, { ...previous, autoArchiveTurnID: undefined, ended: true })
         await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== "ENOENT") throw error
         })
@@ -102,6 +106,22 @@ export async function handleCodexHook(input: unknown, options: {
     if (recovering && !await ports.alive(binding)) return
     const runtime: CodexRuntime = {
       schemaVersion: 1, sessionID: hook.session_id, binding, ...activity, opened: true,
+    }
+    // A new prompt, interruption, compaction or session start invalidates the
+    // request. Child hooks have already been rejected by transcript identity.
+    const pending = same && isDeepStrictEqual(same.binding, binding) ? same.autoArchiveTurnID : undefined
+    const sameTurn = !!pending && pending === hook.turn_id && pending === same?.turnID
+    const cancels = ["UserPromptSubmit", "Interrupt", "SessionStart", "PreCompact"].includes(hook.hook_event_name)
+    if (pending && !cancels) {
+      if (hook.hook_event_name === "Stop" && sameTurn) {
+        if (hook.autoArchiveFinal && activity.activity === "stopped" && !root.degraded
+          && isDeepStrictEqual(same.binding, binding) && await ports.alive(binding)) {
+          const stored = await ports.archive(database, home, hook.session_id)
+          state = { ...state, ...stored, priority: stored.priority ?? state.priority, terminal: stored.terminal ?? state.terminal }
+        }
+      } else {
+        runtime.autoArchiveTurnID = pending
+      }
     }
     const observation = {
       client: "codex" as const, sessionID: hook.session_id, directory: root.directory, title: root.title,

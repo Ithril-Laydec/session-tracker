@@ -16,6 +16,7 @@ export interface CodexRuntime extends HookActivity {
   closedExplicitly?: boolean
   exitIntent?: "keep"
   ended?: boolean
+  autoArchiveTurnID?: string
 }
 export interface ProcessReader {
   stat(pid: number): Promise<string>
@@ -111,6 +112,7 @@ export async function readRuntime(path: string): Promise<CodexRuntime | undefine
       && (value.opened === undefined || typeof value.opened === "boolean")
       && (value.closedExplicitly === undefined || typeof value.closedExplicitly === "boolean")
       && (value.ended === undefined || typeof value.ended === "boolean")
+      && (value.autoArchiveTurnID === undefined || (typeof value.autoArchiveTurnID === "string" && !!value.autoArchiveTurnID))
       && (value.exitIntent === undefined || value.exitIntent === "keep")
       && (value.pendingQuestions === undefined || (Array.isArray(value.pendingQuestions)
         && value.pendingQuestions.every((question) => record(question)
