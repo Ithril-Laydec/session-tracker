@@ -216,6 +216,7 @@ test("a real hook following bootstrap replaces initial idle with its live activi
   await opening.promise
   const hook = handleCodexHook({ session_id: ID, cwd: "/project", transcript_path: "/root.jsonl", hook_event_name: "UserPromptSubmit", turn_id: "turn" }, {
     env: f.env, ports: { ...f.ports, binding: async () => f.binding, alive: async () => true, resolve: () => ID,
+      exit: async () => { throw new Error("Unexpected exit") },
       archive: async () => { throw new Error("Unexpected archive") } },
   })
   release.resolve()

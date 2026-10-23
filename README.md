@@ -202,15 +202,25 @@ y termina su resumen con una línea literal `Auto-archivando...`.
 
 El helper solo prepara una petición temporal ligada a la conversación principal,
 identidad de proceso y turno activo. El hook `Stop` verifica el transcript nativo,
-turno y marcador final antes de guardar `archived`; mantiene Codex abierto y no
-modifica intención de terminal, prioridad, posición ni archivado nativo. El texto
+turno y marcador final antes de guardar `archived` y `terminal=closed`. Después
+retira la presencia y cierra el proceso local verificado, igual que `!archive`.
+Conserva prioridad, posición y archivado nativo. El texto
 final no se persiste en el runtime: solo se deriva un booleano del payload del
 hook. Sin petición previa, el marcador no tiene efecto. Un nuevo prompt,
 interrupción, compactación o inicio/fin de sesión cancela la petición; un Stop
 del turno sin marcador o con preguntas pendientes la descarta. Los subagentes y
-eventos de otros turnos no pueden consumirla. La siguiente interacción explícita
+eventos de otros turnos no pueden consumirla. Los hooks tardíos no reabren la
+terminal cerrada. Al reanudar en otra TUI, la siguiente interacción explícita
 vuelve a `open`, como en el resto del tracker. Requiere los hooks actualizados y
 habilitados; el helper falla si no puede verificar una TUI local y su turno.
+
+Tras un cierre solicitado por auto-archive, `!archive`, `!stash` o `!keep`, el
+launcher actualizado imprime `Conversación: <título>` después de restaurar la
+terminal. Usa el color de identidad compartido con `st` (Codex 0.163.0,
+Catppuccin Mocha), respeta `NO_COLOR` y elimina controles del título. Solo lee
+el aviso de la identidad de proceso que acaba de esperar; no imprime desde los
+hooks ni modifica la intención de recuperación. Un launcher que ya estaba en
+marcha necesita un nuevo arranque de Codex para incorporar esta línea.
 
 `!keep` guarda `terminal=open` y cierra Codex para que `ws-restore` lo recupere
 la próxima vez. Conserva la organización, prioridad y posición. Confirma la

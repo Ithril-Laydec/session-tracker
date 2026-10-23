@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { spawnSync } from "node:child_process"
+import { codexThreadColor } from "../lib/codex/thread-color"
 
 const directories: string[] = []
 afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }) })
@@ -22,7 +23,7 @@ test.each([
   expect(actual.slice(2)).toEqual(args.includes("--no-daemon") ? args : ["--no-daemon", ...args])
 })
 
-function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false } = {}) {
+function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, "codex-tracked")
   writeFileSync(localLauncher, readFileSync(launcher), { mode: 0o700 })
@@ -40,6 +41,21 @@ if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 if mode=='external-zero':
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP): signal.signal(sig,lambda *_: sys.exit(0))
 with open(os.environ['TRACKER_TEST_READY'],'w') as f: f.write(str(os.getpid()))
+if mode.startswith('archive-title'):
+    from pathlib import Path
+    raw=Path('/proc/self/stat').read_text()
+    ticks=raw[raw.rindex(')')+1:].split()[19]
+    boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    directory=Path(os.environ['XDG_RUNTIME_DIR'])/'opencode-session-tracker-v2'
+    directory.mkdir()
+    state={'schemaVersion':1,'sessionID':'00000000-0000-0000-0000-000000000001',
+        'binding':{'process':{'pid':os.getpid(),'startTicks':ticks,'bootID':boot}},
+        'closedExplicitly':True,'exitTitle':'Título de prueba','exitColor':'38;2;148;226;213'}
+    if mode=='archive-title-foreign': state['binding']['process']['bootID']='old-boot'
+    if mode=='archive-title-unsafe': state['exitTitle']='Título\\x1b[31m\\ninyectado\\x1b]0;evil\\x07'
+    (directory/('.codex-%d-%s.state' % (os.getpid(),ticks))).write_text(json.dumps(state))
+    time.sleep(.05)
+    os.kill(os.getpid(),signal.SIGTERM)
 if mode.startswith('queued-input'):
     if not select.select([0],[],[],3)[0]: sys.exit(22)
     # Leave the terminal's release report unread when the application exits.
@@ -98,7 +114,7 @@ sys.exit(int(os.environ['TRACKER_TEST_EXIT_FAILURE']))
   const codexHome = join(home, "native-home"), runtime = join(home, "runtime")
   mkdirSync(codexHome, { mode: 0o700 }); mkdirSync(runtime, { mode: 0o700 })
   const env = {
-    ...process.env, PATH: `${home}:${process.env.PATH}`, CODEX_HOME: codexHome,
+    ...process.env, NO_COLOR: noColor ? "1" : "", PATH: `${home}:${process.env.PATH}`, CODEX_HOME: codexHome,
     CODEX_SQLITE_HOME: codexHome, XDG_RUNTIME_DIR: runtime, CODEX_THREAD_ID: "", SESSION_TRACKER_INTERNAL_RPC: "",
     TRACKER_TEST_ARGUMENTS: join(home, "args.json"), TRACKER_TEST_READY: join(home, "ready"),
     TRACKER_TEST_BOOTSTRAP: join(home, "bootstrap.json"), TRACKER_TEST_HANGING_HELPER: hangingHelper ? "1" : "0",
@@ -187,7 +203,7 @@ try:
   'bootstrap':bootstrap,'bootstrapDead':bootstrap_dead,'wrapperPID':p.pid,
   'finish':finish,'finishDead':finish_dead,'interrupted':interrupted,'closeWarning':b'no se pudo confirmar el cierre' in output,
   'privateOutput':b'private bootstrap' in output or b'private exit' in output,'queuedInput':queued_input,'nextInput':next_input,
-  'keyboardReset':all(stack[-1]==0 for stack in stacks.values())}))
+  'output':output.decode(),'keyboardReset':all(stack[-1]==0 for stack in stacks.values())}))
 finally:
  if p.poll() is None:p.kill();p.wait()
  if os.path.exists(os.environ['TRACKER_TEST_BOOTSTRAP']):
@@ -321,4 +337,25 @@ test("resume without a terminal passes through without a bootstrap process", () 
   expect(existsSync(f.env.TRACKER_TEST_BOOTSTRAP)).toBe(false)
   expect(existsSync(f.env.TRACKER_TEST_EXIT)).toBe(false)
   expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8"))).toEqual(["-c", "tui.disable_paste_burst=true", "--no-daemon", "resume", "thread-id"])
+})
+
+test("archived exit prints the conversation in its Codex identity color after restoring the screen", () => {
+  const actual = runPTY("archive-title", ["--yolo"])
+  const color = codexThreadColor("00000000-0000-0000-0000-000000000001")
+  const title = `Conversación: \x1b[${color}mTítulo de prueba\x1b[0m`
+  expect(actual.result).toEqual({ exact: true, status: 143, childDead: true, cleanup: true })
+  expect(actual.output).toContain(title)
+  expect(actual.output.indexOf(title)).toBeGreaterThan(actual.output.lastIndexOf("\x1b[?1049l"))
+  expect(actual.finish).toBeNull()
+})
+
+test("exit title ignores foreign process state and strips terminal controls from titles", () => {
+  expect(runPTY("archive-title-foreign", ["--yolo"]).output).not.toContain("Conversación:")
+  const actual = runPTY("archive-title-unsafe", ["--yolo"])
+  expect(actual.output).toContain("Título inyectado")
+  expect(actual.output).not.toContain("\x1b[31m")
+  expect(actual.output).not.toContain("\x1b]0;evil")
+  const plain = runPTY("archive-title", ["--yolo"], { noColor: true })
+  expect(plain.output).toContain("Conversación: Título de prueba")
+  expect(plain.output).not.toContain("\x1b[38;2;")
 })

@@ -32,9 +32,17 @@ async function setup() {
       return { schemaVersion: 1, sessionID: id, lifecycle: stored.lifecycle, terminal: "open", priority: stored.priority }
     },
     now: () => 100,
+    exit: async () => {
+      const paths = runtimePaths(runtimeDirectory(env), binding)
+      expect(stored).toMatchObject({ lifecycle: "archived", terminal: "closed" })
+      expect(JSON.parse(await readFile(paths.state, "utf8"))).toMatchObject({ closedExplicitly: true, exitTitle: "Example" })
+      expect(await Bun.file(paths.snapshot).exists()).toBe(false)
+      expect(await Bun.file(join(runtimeDirectory(env), "catalog.changed")).exists()).toBe(true)
+      calls.push("exit")
+    },
     archive: async (_db, _home, id) => {
       calls.push(`archive:${id}`)
-      stored = { ...stored, lifecycle: "archived" }
+      stored = { ...stored, lifecycle: "archived", terminal: "closed" }
       return { schemaVersion: 1, sessionID: id, lifecycle: "archived", terminal: stored.terminal ?? undefined, priority: stored.priority }
     },
   }
@@ -499,7 +507,7 @@ async function arm(s: Awaited<ReturnType<typeof setup>>) {
   await requestAutoArchive({ env: { ...s.env, CODEX_THREAD_ID: "root" }, ports: s.ports })
 }
 
-test("auto-archive waits for the matching final Stop, preserves terminal and is consumed once", async () => {
+test("auto-archive waits for final Stop, commits closure before exit and is consumed once", async () => {
   const s = await setup()
   await s.hook("UserPromptSubmit", { turn_id: "one" })
   await arm(s)
@@ -507,15 +515,17 @@ test("auto-archive waits for the matching final Stop, preserves terminal and is 
   await s.hook("PostToolUse", { turn_id: "one" })
   expect(s.stored.lifecycle).toBe("open")
   await s.hook("Stop", finalArchive)
-  expect(s.stored).toMatchObject({ lifecycle: "archived", terminal: "open", priority: 0 })
-  expect((await s.snapshot()).observation).toMatchObject({ lifecycle: "archived", terminal: "open", activity: "stopped" })
+  expect(s.stored).toMatchObject({ lifecycle: "archived", terminal: "closed", priority: 0 })
+  expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ closedExplicitly: true, exitTitle: "Example" })
+  expect(s.calls.slice(-2)).toEqual(["archive:root", "exit"])
   expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("autoArchiveTurnID")
   await s.hook("Stop", finalArchive)
   expect(s.calls.filter((call) => call.startsWith("archive:"))).toEqual(["archive:root"])
   await s.hook("PostToolUse", { turn_id: "one" })
   expect(s.stored.lifecycle).toBe("archived")
   await s.hook("UserPromptSubmit", { turn_id: "two" })
-  expect(s.stored.lifecycle).toBe("open")
+  expect(s.stored.lifecycle).toBe("archived")
 })
 
 test("a marker without a request never archives; a missing final marker consumes the request", async () => {
@@ -582,6 +592,7 @@ test("failed archive writes never publish archived state and can retry the same 
   s.ports.archive = async () => { throw new Error("disk full") }
   await expect(s.hook("Stop", finalArchive)).rejects.toThrow("disk full")
   expect((await s.snapshot()).observation.lifecycle).toBe("open")
+  expect(s.calls).not.toContain("exit")
   s.ports.archive = archive
   await s.hook("Stop", finalArchive)
   expect(s.stored.lifecycle).toBe("archived")
@@ -597,6 +608,18 @@ test("background hooks cannot transfer an armed request from a different process
   await s.hook("PostToolUse", { turn_id: "one" })
   await s.hook("Stop", finalArchive)
   expect(s.stored.lifecycle).toBe("open")
+})
+
+test("a failed process exit preserves the committed archive and cannot reopen through late hooks", async () => {
+  const s = await setup()
+  await s.hook("UserPromptSubmit", { turn_id: "one" })
+  await arm(s)
+  s.ports.exit = async () => { throw new Error("exit failed") }
+  await expect(s.hook("Stop", finalArchive)).rejects.toThrow("exit failed")
+  await s.hook("PostToolUse", { turn_id: "one" })
+  expect(s.stored).toMatchObject({ lifecycle: "archived", terminal: "closed" })
+  expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ closedExplicitly: true })
 })
 
 test("arming requires a tracked active root with a live matching process and no questions", async () => {

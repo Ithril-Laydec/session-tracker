@@ -2,6 +2,9 @@ import { readFile, unlink } from "node:fs/promises"
 import { isDeepStrictEqual } from "node:util"
 import type { RootCatalogRow } from "../catalog"
 import { withFileLock } from "../file-lock"
+import { notifyCatalogChange } from "../catalog-events"
+import { requestExit } from "./commands"
+import { codexThreadColor } from "./thread-color"
 import { type StoredTrackerState } from "../model"
 import { createSnapshotPublisher } from "../snapshot"
 import { getCodexRootSession, resolveCodexHookThread } from "./catalog"
@@ -18,6 +21,7 @@ export interface CodexHookPorts {
   resolve(database: string, sessionID: string, transcript?: string): string | undefined
   open(database: string, home: string, sessionID: string, interaction: boolean): Promise<StoredTrackerState>
   archive(database: string, home: string, sessionID: string): Promise<StoredTrackerState>
+  exit(binding: CodexBinding): Promise<void>
   now(): number
 }
 const defaultPorts: CodexHookPorts = {
@@ -31,8 +35,9 @@ const defaultPorts: CodexHookPorts = {
   }),
   now: Date.now,
   archive: (databasePath, home, sessionID) => updateCodexState({
-    databasePath, codexHome: home, sessionID, update: () => ({ lifecycle: "archived" }),
+    databasePath, codexHome: home, sessionID, update: () => ({ lifecycle: "archived", terminal: "closed" }),
   }),
+  exit: requestExit,
 }
 
 /** Silent, bounded local hooks. Failed observation never changes durable terminal intent. */
@@ -50,6 +55,7 @@ export async function handleCodexHook(input: unknown, options: {
   const directory = runtimeDirectory(env)
   const paths = runtimePaths(directory, binding)
   await ensureRuntime(directory)
+  let exitAfterSave = false
   await withFileLock(paths.lock, async () => {
     const previous = await readRuntime(paths.state)
     const database = defaultCodexDatabasePath(env)
@@ -116,8 +122,15 @@ export async function handleCodexHook(input: unknown, options: {
       if (hook.hook_event_name === "Stop" && sameTurn) {
         if (hook.autoArchiveFinal && activity.activity === "stopped" && !root.degraded
           && isDeepStrictEqual(same.binding, binding) && await ports.alive(binding)) {
-          const stored = await ports.archive(database, home, hook.session_id)
-          state = { ...state, ...stored, priority: stored.priority ?? state.priority, terminal: stored.terminal ?? state.terminal }
+          await ports.archive(database, home, hook.session_id)
+          await writeRuntime(paths.state, { ...runtime, closedExplicitly: true,
+            exitTitle: root.title, exitColor: codexThreadColor(hook.session_id) })
+          await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error
+          })
+          await notifyCatalogChange(directory)
+          exitAfterSave = true
+          return
         }
       } else {
         runtime.autoArchiveTurnID = pending
@@ -138,4 +151,6 @@ export async function handleCodexHook(input: unknown, options: {
       codexHome: home, codexDatabasePath: database,
     }).publish(observation)
   }, 1)
+  // Release the runtime lock before SIGTERM; late hooks see closedExplicitly.
+  if (exitAfterSave) await ports.exit(binding)
 }

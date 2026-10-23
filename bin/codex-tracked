@@ -5,6 +5,9 @@ No PTY proxy, server, or replacement client: Codex inherits the original termina
 Subcommands such as app-server and exec are passed directly to the native binary.
 """
 import os
+import json
+import re
+import unicodedata
 from pathlib import Path
 import shutil
 import signal
@@ -109,6 +112,36 @@ def finish_session_tracking(identity):
         return False
 
 
+def print_closed_title(identity):
+    """Only the owner wrapper prints, after restoring the terminal; hooks stay silent."""
+    if identity is None or not os.environ.get("XDG_RUNTIME_DIR"):
+        return
+    pid, ticks, boot = identity
+    path = Path(os.environ["XDG_RUNTIME_DIR"]) / "opencode-session-tracker-v2" / f".codex-{pid}-{ticks}.state"
+    try:
+        state = json.loads(path.read_text())
+        if state.get("schemaVersion") != 1 or state.get("binding", {}).get("process") != {
+            "pid": int(pid), "startTicks": ticks, "bootID": boot,
+        }:
+            return
+        if state.get("closedExplicitly") is not True and state.get("exitIntent") != "keep":
+            return
+        title = state.get("exitTitle")
+        if not isinstance(title, str):
+            return
+        # Remove terminal escapes and invisible controls; titles are untrusted data.
+        title = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]", "", title)
+        title = "".join(c if unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp") else " " for c in title).strip()
+        if not title:
+            return
+        color = state.get("exitColor", "")
+        if isinstance(color, str) and re.fullmatch(r"38;2;\d{1,3};\d{1,3};\d{1,3}", color) and not os.environ.get("NO_COLOR"):
+            title = f"\x1b[{color}m{title}\x1b[0m"
+        print(f"Conversación: {title}", flush=True)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
 # Codex 0.156.1 tui.rs::restore_after_exit, alternate_screen.rs and keyboard_modes.rs:
 # leave mouse/alternate-scroll modes, restore both keyboard stacks, bracketed paste,
 # focus reporting, and the user's cursor shape. Ending synchronized output also
@@ -193,6 +226,8 @@ def main():
         if status == 0 and pending_signal is None and identity is not None:
             if not finish_session_tracking(identity):
                 print("Session tracker: no se pudo confirmar el cierre; la sesión podría volver a recuperarse.", file=sys.stderr)
+        if status is not None:
+            print_closed_title(identity)
 
 
 if __name__ == "__main__":

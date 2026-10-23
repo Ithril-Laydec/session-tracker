@@ -8,11 +8,12 @@ import type { StoredTrackerState, TrackerState } from "../model"
 import { getCodexRootSession } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
+import { codexThreadColor } from "./thread-color"
 import { bindingAlive, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimePaths,
   writeRuntime, type CodexBinding } from "./runtime"
 
 /** pidfd pins the inspected process, so PID reuse cannot close an unrelated terminal. */
-async function requestExit(binding: CodexBinding): Promise<void> {
+export async function requestExit(binding: CodexBinding): Promise<void> {
   const script = `import os, signal, sys
 pid, expected_ticks, expected_boot = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 fd = os.pidfd_open(pid)
@@ -84,6 +85,7 @@ export async function closeCodexConversation(intent: CodexExitIntent, options: {
     // Late hooks and the wrapper must retain this committed exit intent.
     await writeRuntime(paths.state, {
       schemaVersion: 1, sessionID: id, binding, activity: "stopped", opened: true,
+      exitTitle: root.title, exitColor: codexThreadColor(id),
       ...(intent === "keep" ? { exitIntent: "keep" as const } : { closedExplicitly: true }),
     })
     await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error })
