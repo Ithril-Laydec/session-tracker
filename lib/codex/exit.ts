@@ -7,6 +7,7 @@ import { getCodexRootSession } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { readRuntime, runtimeDirectory, runtimePaths, writeRuntime, type CodexBinding } from "./runtime"
 import { updateCodexState } from "./store"
+import { codexThreadColor } from "./thread-color"
 
 export interface CodexExitPorts {
   bootID(): Promise<string>
@@ -58,7 +59,8 @@ export async function finishCodexTerminal(options: {
     const root = ports.root(database, current.sessionID)
     if (!root || root.sessionID !== current.sessionID || root.degraded) return
     if (root.terminal !== "closed") await ports.close(database, codexHome(env), current.sessionID)
-    await writeRuntime(paths.state, { ...current, activity: "stopped", ended: true, closedExplicitly: true })
+    await writeRuntime(paths.state, { ...current, activity: "stopped", ended: true, closedExplicitly: true,
+      exitTitle: root.title, exitColor: codexThreadColor(current.sessionID), autoArchived: false })
     await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error })
     await notifyCatalogChange(directory)
   }, 1)

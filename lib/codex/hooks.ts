@@ -124,7 +124,7 @@ export async function handleCodexHook(input: unknown, options: {
           && isDeepStrictEqual(same.binding, binding) && await ports.alive(binding)) {
           await ports.archive(database, home, hook.session_id)
           await writeRuntime(paths.state, { ...runtime, closedExplicitly: true,
-            exitTitle: root.title, exitColor: codexThreadColor(hook.session_id) })
+            autoArchived: true, exitTitle: root.title, exitColor: codexThreadColor(hook.session_id) })
           await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
             if (error.code !== "ENOENT") throw error
           })

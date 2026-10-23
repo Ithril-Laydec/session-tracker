@@ -9,6 +9,20 @@ const directories: string[] = []
 afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }) })
 const launcher = resolve(import.meta.dir, "codex-tracked")
 
+test("Kitty desktop PATH can launch Codex from ~/.local/bin", () => {
+  const f = fixture({ kittyLinks: true })
+  const localBin = join(f.home, ".local", "bin")
+  mkdirSync(localBin, { recursive: true })
+  writeFileSync(join(localBin, "codex"), readFileSync(join(f.home, "codex")), { mode: 0o700 })
+  const id = "01a16938-79b6-7c01-9443-dc773805c05a"
+  const result = spawnSync(f.launcher, ["resume", id], {
+    env: { ...f.env, HOME: f.home, PATH: "/usr/bin:/bin", TRACKER_TEST_MODE: "passthrough" }, encoding: "utf8",
+  })
+  expect(result.status).toBe(0)
+  expect(result.stdout).toContain("native output")
+  expect(JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8")).slice(-2)).toEqual(["resume", id])
+})
+
 test.each([
   { args: ["--yolo", "-c", "disable_paste_burst=true"] },
   { args: ["--no-daemon", "resume", "--yolo", "thread-id"] },
@@ -23,7 +37,7 @@ test.each([
   expect(actual.slice(2)).toEqual(args.includes("--no-daemon") ? args : ["--no-daemon", ...args])
 })
 
-function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false } = {}) {
+function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false, kittyLinks = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, "codex-tracked")
   writeFileSync(localLauncher, readFileSync(launcher), { mode: 0o700 })
@@ -41,7 +55,7 @@ if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 if mode=='external-zero':
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP): signal.signal(sig,lambda *_: sys.exit(0))
 with open(os.environ['TRACKER_TEST_READY'],'w') as f: f.write(str(os.getpid()))
-if mode.startswith('archive-title'):
+if mode.startswith(('archive-title','normal-title')):
     from pathlib import Path
     raw=Path('/proc/self/stat').read_text()
     ticks=raw[raw.rindex(')')+1:].split()[19]
@@ -50,12 +64,18 @@ if mode.startswith('archive-title'):
     directory.mkdir()
     state={'schemaVersion':1,'sessionID':'00000000-0000-0000-0000-000000000001',
         'binding':{'process':{'pid':os.getpid(),'startTicks':ticks,'bootID':boot}},
-        'closedExplicitly':True,'exitTitle':'Título de prueba','exitColor':'38;2;148;226;213'}
+        'closedExplicitly':mode.startswith('archive-title'),'autoArchived':mode=='archive-title','exitTitle':'Título de prueba','exitColor':'38;2;148;226;213'}
     if mode=='archive-title-foreign': state['binding']['process']['bootID']='old-boot'
     if mode=='archive-title-unsafe': state['exitTitle']='Título\\x1b[31m\\ninyectado\\x1b]0;evil\\x07'
     (directory/('.codex-%d-%s.state' % (os.getpid(),ticks))).write_text(json.dumps(state))
     time.sleep(.05)
-    os.kill(os.getpid(),signal.SIGTERM)
+    if mode.startswith('archive-title'): os.kill(os.getpid(),signal.SIGTERM)
+    os.write(1,b'\\x1b[?1049l\\x1b[?2004l')
+    print('Token usage: total=42 input=40 output=2')
+    print('To continue this session, run:')
+    print('  codex resume 00000000-0000-0000-0000-000000000001')
+    print('Or run codex resume and select Título de prueba.')
+    if mode=='normal-title-warning': print('Unexpected diagnostic')
 if mode.startswith('queued-input'):
     if not select.select([0],[],[],3)[0]: sys.exit(22)
     # Leave the terminal's release report unread when the application exits.
@@ -77,6 +97,15 @@ if mode=='bootstrap':
     while not os.path.exists(os.environ['TRACKER_TEST_BOOTSTRAP']) and time.monotonic()<deadline: time.sleep(.01)
     if not os.path.exists(os.environ['TRACKER_TEST_BOOTSTRAP']): sys.exit(21)
 if mode=='linger': time.sleep(.15)
+if mode=='resize':
+    import termios
+    assert os.isatty(0) and os.isatty(1)
+    deadline=time.monotonic()+3
+    while termios.tcgetwinsize(1)!=(40,120) and time.monotonic()<deadline: time.sleep(.01)
+    assert termios.tcgetwinsize(0)==termios.tcgetwinsize(1)==(40,120)
+    os.write(1,b'\\x1b[6n')
+    assert select.select([0],[],[],3)[0]
+    assert os.read(0,6)==b'\\x1b[1;1R'
 sys.exit(7 if mode=='error' else 0)
 `)
   chmodSync(native, 0o700)
@@ -105,6 +134,11 @@ with open('/proc/sys/kernel/random/boot_id') as source: boot=source.read().strip
 with open(os.environ['TRACKER_TEST_EXIT'],'w') as out:
     json.dump({'args':sys.argv[1:],'pid':os.getpid(),'parent':os.getppid(),'targetDead':dead,'boot':boot,
         'tty':[os.isatty(fd) for fd in (0,1,2)],'stdinEof':os.read(0,1)==b''},out)
+from pathlib import Path
+state_path=Path(os.environ['XDG_RUNTIME_DIR'])/'opencode-session-tracker-v2'/('.codex-%s-%s.state' % (sys.argv[1],sys.argv[2]))
+if state_path.exists() and os.environ['TRACKER_TEST_EXIT_FAILURE']=='0':
+    state=json.loads(state_path.read_text());state['closedExplicitly']=True
+    state_path.write_text(json.dumps(state))
 print('private exit output',flush=True)
 print('private exit error',file=sys.stderr,flush=True)
 if os.environ['TRACKER_TEST_EXIT_HANG']=='1':
@@ -114,7 +148,7 @@ sys.exit(int(os.environ['TRACKER_TEST_EXIT_FAILURE']))
   const codexHome = join(home, "native-home"), runtime = join(home, "runtime")
   mkdirSync(codexHome, { mode: 0o700 }); mkdirSync(runtime, { mode: 0o700 })
   const env = {
-    ...process.env, NO_COLOR: noColor ? "1" : "", PATH: `${home}:${process.env.PATH}`, CODEX_HOME: codexHome,
+    ...process.env, NO_COLOR: noColor ? "1" : "", KITTY_WINDOW_ID: kittyLinks ? "1" : "", PATH: `${home}:${process.env.PATH}`, CODEX_HOME: codexHome,
     CODEX_SQLITE_HOME: codexHome, XDG_RUNTIME_DIR: runtime, CODEX_THREAD_ID: "", SESSION_TRACKER_INTERNAL_RPC: "",
     TRACKER_TEST_ARGUMENTS: join(home, "args.json"), TRACKER_TEST_READY: join(home, "ready"),
     TRACKER_TEST_BOOTSTRAP: join(home, "bootstrap.json"), TRACKER_TEST_HANGING_HELPER: hangingHelper ? "1" : "0",
@@ -129,6 +163,7 @@ function runPTY(mode: string, args: string[] = ["resume", "id with spaces"], opt
   const harness = `
 import os,sys,json,pty,termios,subprocess,select,time,signal,re
 master,slave=pty.openpty()
+termios.tcsetwinsize(slave,(24,80))
 original=termios.tcgetattr(slave)
 # Deliberately non-default state proves exact restoration, not stty sane.
 original[3] &= ~termios.ECHO
@@ -139,11 +174,16 @@ output=b''
 deadline=time.monotonic()+(12 if os.environ['TRACKER_TEST_EXIT_HANG']=='1' else 5)
 sent=False
 interrupted=False
+cursor_replied=False
 try:
  while p.poll() is None and time.monotonic()<deadline:
   if select.select([master],[],[],.02)[0]: output+=os.read(master,65536)
   if os.environ['TRACKER_TEST_MODE']=='wait' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    p.send_signal(signal.SIGTERM);sent=True
+  if os.environ['TRACKER_TEST_MODE']=='resize' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
+   termios.tcsetwinsize(slave,(40,120));p.send_signal(signal.SIGWINCH);sent=True
+  if os.environ['TRACKER_TEST_MODE']=='resize' and b'\\x1b[6n' in output and not cursor_replied:
+   os.write(master,b'\\x1b[1;1R');cursor_replied=True
   if os.environ['TRACKER_TEST_MODE'].startswith('queued-input') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    os.write(master,b'\\x1b[0;133:3u');sent=True
   if os.environ['TRACKER_TEST_MODE']=='external-zero' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
@@ -342,20 +382,80 @@ test("resume without a terminal passes through without a bootstrap process", () 
 test("archived exit prints the conversation in its Codex identity color after restoring the screen", () => {
   const actual = runPTY("archive-title", ["--yolo"])
   const color = codexThreadColor("00000000-0000-0000-0000-000000000001")
-  const title = `Conversación: \x1b[${color}mTítulo de prueba\x1b[0m`
+  const title = `\x1b[${color}mTítulo de prueba\x1b[0m`
   expect(actual.result).toEqual({ exact: true, status: 143, childDead: true, cleanup: true })
-  expect(actual.output).toContain(title)
+  expect(actual.output).toContain(`\x1b[90mAuto-archived.\x1b[0m\r\nco resume \x1b[${color}m00000000-0000-0000-0000-000000000001\x1b[0m\r\n${title}`)
   expect(actual.output.indexOf(title)).toBeGreaterThan(actual.output.lastIndexOf("\x1b[?1049l"))
   expect(actual.finish).toBeNull()
 })
 
 test("exit title ignores foreign process state and strips terminal controls from titles", () => {
-  expect(runPTY("archive-title-foreign", ["--yolo"]).output).not.toContain("Conversación:")
+  expect(runPTY("archive-title-foreign", ["--yolo"]).output).not.toContain("co resume ")
   const actual = runPTY("archive-title-unsafe", ["--yolo"])
   expect(actual.output).toContain("Título inyectado")
   expect(actual.output).not.toContain("\x1b[31m")
   expect(actual.output).not.toContain("\x1b]0;evil")
   const plain = runPTY("archive-title", ["--yolo"], { noColor: true })
-  expect(plain.output).toContain("Conversación: Título de prueba")
+  expect(plain.output).toContain("Auto-archived.\r\nco resume 00000000-0000-0000-0000-000000000001\r\nTítulo de prueba")
   expect(plain.output).not.toContain("\x1b[38;2;")
+})
+
+test("normal exit replaces native usage and resume text with the colored ID and title", () => {
+  const actual = runPTY("normal-title", ["--yolo"])
+  const color = codexThreadColor("00000000-0000-0000-0000-000000000001")
+  expect(actual.output).toContain(`co resume \x1b[${color}m00000000-0000-0000-0000-000000000001\x1b[0m\r\n\x1b[${color}mTítulo de prueba\x1b[0m`)
+  for (const text of ["Token usage:", "To continue this session", "Or run codex", "Auto-archived.", "Conversación:"]) {
+    expect(actual.output).not.toContain(text)
+  }
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+})
+
+test("Kitty resume links wrap only the command and preserve its displayed identity colors", () => {
+  const id = "00000000-0000-0000-0000-000000000001"
+  const color = codexThreadColor(id)
+  const start = `\x1b]8;;codex-session:///${id}\x1b\\`
+  const end = "\x1b]8;;\x1b\\"
+  for (const mode of ["normal-title", "archive-title"]) {
+    const actual = runPTY(mode, ["--yolo"], { kittyLinks: true })
+    expect(actual.output).toContain(`${start}co resume \x1b[${color}m${id}\x1b[0m${end}\r\n\x1b[${color}mTítulo de prueba\x1b[0m`)
+    expect(actual.output).not.toContain("To continue this session")
+  }
+  expect(runPTY("normal-title", ["--yolo"]).output).not.toContain("\x1b]8;;")
+  const plain = runPTY("normal-title", ["--yolo"], { kittyLinks: true, noColor: true })
+  expect(plain.output).toContain(`${start}co resume ${id}${end}\r\nTítulo de prueba`)
+})
+
+test("output relay propagates window size and terminal replies remain on native stdin", () => {
+  expect(runPTY("resize", ["--yolo"]).result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+})
+
+test("unrecognized native exit text and failed tracking retain the original resume hint", () => {
+  const warning = runPTY("normal-title-warning", ["--yolo"])
+  expect(warning.output).toContain("Unexpected diagnostic")
+  expect(warning.output).toContain("To continue this session")
+  const failed = runPTY("normal-title", ["--yolo"], { failingExitHelper: true })
+  expect(failed.output).toContain("To continue this session")
+  expect(failed.output).not.toContain("co resume ")
+})
+
+test("footer recognition is independent of read boundaries and never strips active UI text", () => {
+  const result = spawnSync("python3", ["-c", `
+import runpy,sys
+Filter=runpy.run_path(sys.argv[1])['ExitOutput']
+footer=b'Token usage: total=42 input=40 output=2\\nTo continue this session, run:\\n  codex resume abc-123\\nOr run codex resume and select Title.\\n'
+end=b'\\x1b[?2004l'
+for n in range(1,len(footer)+len(end)):
+    chunks=[];f=Filter(chunks.append);data=end+footer
+    for i in range(0,len(data),n): f.feed(data[i:i+n])
+    f.finish(True)
+    assert b''.join(chunks)==end
+for data,replace in [(footer,True),(end+footer,False),(end+footer+b'unknown warning\\n',True),
+                     (end+footer+b'\\x1b[?2004hactive UI',True), (end+footer+b'x'*70000,True)]:
+    chunks=[];f=Filter(chunks.append);f.feed(data);f.finish(replace)
+    assert b''.join(chunks)==data
+chunks=[];f=Filter(chunks.append);f.feed(end+b'editor or shell output\\n')
+assert b''.join(chunks)==end+b'editor or shell output\\n'
+` , launcher], { encoding: "utf8" })
+  expect(result.stderr).toBe("")
+  expect(result.status).toBe(0)
 })

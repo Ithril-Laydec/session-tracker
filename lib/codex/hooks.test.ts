@@ -517,7 +517,7 @@ test("auto-archive waits for final Stop, commits closure before exit and is cons
   await s.hook("Stop", finalArchive)
   expect(s.stored).toMatchObject({ lifecycle: "archived", terminal: "closed", priority: 0 })
   expect(await Bun.file(s.paths.snapshot).exists()).toBe(false)
-  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ closedExplicitly: true, exitTitle: "Example" })
+  expect(JSON.parse(await readFile(s.paths.state, "utf8"))).toMatchObject({ closedExplicitly: true, exitTitle: "Example", autoArchived: true })
   expect(s.calls.slice(-2)).toEqual(["archive:root", "exit"])
   expect(JSON.parse(await readFile(s.paths.state, "utf8"))).not.toHaveProperty("autoArchiveTurnID")
   await s.hook("Stop", finalArchive)

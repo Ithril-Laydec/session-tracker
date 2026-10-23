@@ -214,13 +214,40 @@ terminal cerrada. Al reanudar en otra TUI, la siguiente interacción explícita
 vuelve a `open`, como en el resto del tracker. Requiere los hooks actualizados y
 habilitados; el helper falla si no puede verificar una TUI local y su turno.
 
-Tras un cierre solicitado por auto-archive, `!archive`, `!stash` o `!keep`, el
-launcher actualizado imprime `Conversación: <título>` después de restaurar la
-terminal. Usa el color de identidad compartido con `st` (Codex 0.163.0,
-Catppuccin Mocha), respeta `NO_COLOR` y elimina controles del título. Solo lee
-el aviso de la identidad de proceso que acaba de esperar; no imprime desde los
-hooks ni modifica la intención de recuperación. Un launcher que ya estaba en
-marcha necesita un nuevo arranque de Codex para incorporar esta línea.
+Al cerrar una conversación identificada por el tracker, tanto con `/exit` o
+Ctrl+D como con auto-archive, `!archive`, `!stash` o `!keep`, el launcher imprime:
+
+```text
+co resume <ID>
+<título>
+```
+
+El ID y el título usan el color de identidad compartido con `st` (Codex 0.163.0,
+Catppuccin Mocha). Solo el cierre solicitado por la skill auto-archive antepone
+`Auto-archived.` en gris; no se deduce del estado archivado de la conversación.
+Respeta `NO_COLOR` y elimina controles del título. El cierre normal obtiene el
+título actualizado del catálogo nativo; los cierres explícitos lo guardan antes
+de terminar el proceso. Solo se utiliza el estado de la identidad del proceso
+que el launcher acaba de esperar. Los hooks permanecen silenciosos.
+
+Dentro de Kitty, `co resume <ID>` se emite como enlace OSC 8 a
+`codex-session:///<UUID>`. La configuración de dotfiles
+`system/terminal/kitty-open-actions.conf` lo abre al hacer clic en un overlay de
+la misma ventana, con las opciones del alias `co`. Al salir vuelve al programa
+anterior; no envía texto ni Enter a una shell o TUI existente. El enlace cubre
+solo el comando y conserva sus colores; el subrayado aparece al pasar el ratón.
+Fuera de Kitty se imprime texto normal. `NO_COLOR` suprime colores, no el enlace.
+
+Para sustituir el bloque nativo de consumo de tokens y reanudación sin duplicarlo,
+el launcher interpone una PTY solo en stdout. Stdin y stderr conservan su terminal
+original; los cambios de tamaño se propagan a stdout y al proceso. La salida de
+la TUI se transmite directamente. Tras desactivar bracketed paste, solo se retiene
+un posible bloque final conocido, con un máximo de 64 KiB, y se sustituye al salir
+si hay un resumen verificado. Salidas inesperadas, errores y cierres sin identidad
+se conservan. Al reactivar los modos de entrada se vacía cualquier bloque pendiente,
+para respetar las vueltas de un editor o shell. Los subcomandos y ejecuciones sin
+terminal no usan este filtro. Un launcher que ya estaba en marcha necesita un nuevo
+arranque de Codex para incorporar el formato.
 
 `!keep` guarda `terminal=open` y cierra Codex para que `ws-restore` lo recupere
 la próxima vez. Conserva la organización, prioridad y posición. Confirma la

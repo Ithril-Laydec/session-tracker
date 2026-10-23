@@ -44,6 +44,7 @@ test("a clean native exit closes only its bound root and retires presence", asyn
   expect(f.calls).toEqual(["root"])
   expect(f.row).toMatchObject({ lifecycle: "archived", priority: 8, terminal: "closed" })
   expect(await readRuntime(f.paths.state)).toMatchObject({ sessionID: "root", binding, closedExplicitly: true, ended: true })
+  expect(await readRuntime(f.paths.state)).toMatchObject({ exitTitle: "Root", autoArchived: false })
   expect(await Bun.file(f.paths.snapshot).exists()).toBe(false)
   expect(await Bun.file(join(f.runtime, "catalog.changed")).exists()).toBe(true)
   await f.finish()
