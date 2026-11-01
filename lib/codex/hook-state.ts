@@ -1,3 +1,4 @@
+import { hasAutoArchiveFinal } from "../auto-archive"
 import { activityWithPending } from "../activity"
 import { questionStarted, questionAnswered, type PendingQuestion } from "../question-state"
 import { record, type Activity } from "../model"
@@ -44,8 +45,7 @@ export function parseCodexHook(input: unknown): CodexHook | undefined {
     ...(typeof input.tool_use_id === "string" ? { tool_use_id: input.tool_use_id } : {}),
     ...(typeof input.trigger === "string" ? { trigger: input.trigger } : {}),
     ...(questionAccepted === undefined ? {} : { questionAccepted }),
-    ...(input.hook_event_name === "Stop" ? { autoArchiveFinal: typeof input.last_assistant_message === "string"
-      && input.last_assistant_message.trimEnd().split(/\r?\n/).at(-1) === "Auto-archivando..." } : {}),
+    ...(input.hook_event_name === "Stop" ? { autoArchiveFinal: hasAutoArchiveFinal(input.last_assistant_message) } : {}),
   }
 }
 

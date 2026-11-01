@@ -12,7 +12,7 @@ settings = home / "settings.json"
 value = json.loads(settings.read_text()) if settings.exists() else {}
 command = shlex.quote(shutil.which("bun") or str(Path.home() / ".bun/bin/bun")) + " " + shlex.quote(str(root / "bin/claude-hook.ts"))
 hooks = value.setdefault("hooks", {})
-for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult"]:
+for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult", "PreCompact"]:
     groups = hooks.setdefault(event, [])
     # Replace only our own registrations; rerunning never adds duplicates.
     def owns_hook(hook):

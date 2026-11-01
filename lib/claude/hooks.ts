@@ -1,3 +1,14 @@
+import { claudeThreadColor } from "./thread-color"
+import {
+  autoArchiveDecision,
+  commitAutoArchive,
+  hasAutoArchiveFinal,
+} from "../auto-archive"
+import {
+  principalTranscript,
+  readClaudeTurnEvidence,
+  verifiedClaudeRuntime,
+} from "./auto-archive"
 import { readClaudeHookActivity, reduceClaudeHookActivity } from "./hook-state"
 export { hookActivity } from "./hook-state"
 import { basename, isAbsolute } from "node:path"
@@ -65,6 +76,8 @@ export async function handleClaudeHook(
     env?: NodeJS.ProcessEnv
     binding?: () => Promise<ClientBinding | undefined>
     now?: () => number
+    alive?: (binding: ClientBinding) => Promise<boolean>
+    exit?: (binding: ClientBinding) => Promise<void>
   } = {},
 ) {
   if (
@@ -90,6 +103,7 @@ export async function handleClaudeHook(
     "StopFailure",
     "Elicitation",
     "ElicitationResult",
+    "PreCompact",
   ]
   if (!allowed.includes(String(input.hook_event_name))) return
   if (
@@ -106,7 +120,31 @@ export async function handleClaudeHook(
     id = input.session_id,
     now = (options.now ?? Date.now)()
   const paths = clientRuntimePaths(directory, "claude", binding)
+  let exitAfterSave = false
   await withFileLock(paths.lock, async () => {
+    const rawRuntime = await readRuntimeJSON(paths.state)
+    const verified = verifiedClaudeRuntime(rawRuntime, binding)
+    const current = verified?.sessionID === id ? verified : undefined
+    if (current?.closedExplicitly || current?.exitIntent === "keep") return
+    if (
+      current?.ended &&
+      !["SessionStart", "UserPromptSubmit"].includes(
+        String(input.hook_event_name),
+      )
+    )
+      return
+    const transcriptPath = await principalTranscript(
+      input.transcript_path,
+      id,
+      env,
+    )
+    // Foreign/missing Stop transcripts may not consume a principal's armed request.
+    if (
+      current?.autoArchiveTurnID &&
+      input.hook_event_name === "Stop" &&
+      (!transcriptPath || transcriptPath !== current.transcriptPath)
+    )
+      return
     let entry = mutateClaude(store, (db) => {
       const previous = getEntry(db, id)
       if (input.hook_event_name === "SessionEnd") {
@@ -164,6 +202,14 @@ export async function handleClaudeHook(
       return row
     })
     if (input.hook_event_name === "SessionEnd") {
+      if (current)
+        await writeRuntimeJSON(paths.state, {
+          ...current,
+          ended: true,
+          autoArchiveTurnID: undefined,
+          autoArchiveUserID: undefined,
+          autoArchiveAssistantID: undefined,
+        })
       await unlink(paths.snapshot).catch(() => {})
       await notifyCatalogChange(directory)
       return
@@ -175,13 +221,90 @@ export async function handleClaudeHook(
       if (snapshot.observation.sessionID === id)
         activity = snapshot.observation.activity
     } catch {}
-    const previous = readClaudeHookActivity(
-      await readRuntimeJSON(paths.state),
-      id,
-      activity,
-    )
+    const previous = readClaudeHookActivity(rawRuntime, id, activity)
     const state = reduceClaudeHookActivity(previous, input)
-    await writeRuntimeJSON(paths.state, { sessionID: id, ...state })
+    const runtime = {
+      schemaVersion: 1,
+      sessionID: id,
+      binding,
+      opened: true,
+      ...state,
+      turnID:
+        input.hook_event_name === "UserPromptSubmit"
+          ? crypto.randomUUID()
+          : input.hook_event_name === "SessionStart"
+            ? undefined
+            : current?.turnID,
+      transcriptPath: transcriptPath ?? current?.transcriptPath,
+    }
+    let final = false
+    if (
+      current?.autoArchiveTurnID &&
+      input.hook_event_name === "Stop" &&
+      transcriptPath &&
+      hasAutoArchiveFinal(input.last_assistant_message)
+    ) {
+      const evidence = await readClaudeTurnEvidence(transcriptPath, id)
+      final =
+        !!evidence?.final &&
+        evidence.userID === current.autoArchiveUserID &&
+        !!evidence.assistantID &&
+        evidence.assistantID !== current.autoArchiveAssistantID
+    }
+    const decision = autoArchiveDecision({
+      pending: current?.autoArchiveTurnID,
+      currentTurn: current?.turnID,
+      stopTurn: current?.turnID,
+      stop: input.hook_event_name === "Stop",
+      cancel: [
+        "UserPromptSubmit",
+        "SessionStart",
+        "SessionEnd",
+        "PreCompact",
+        "StopFailure",
+      ].includes(String(input.hook_event_name)),
+      final,
+      activity: state.activity,
+      healthy:
+        !entry.degraded &&
+        !!current &&
+        (current.autoArchiveTurnID
+          ? await (options.alive ?? bindingAlive)(binding)
+          : false),
+    })
+    if (decision === "archive") {
+      await commitAutoArchive({
+        statePath: paths.state,
+        snapshotPath: paths.snapshot,
+        directory,
+        archive: () =>
+          mutateClaude(store, (db) => {
+            const root = getEntry(db, id)
+            if (!root || root.degraded)
+              throw new Error("No se pudo verificar la conversación Claude")
+            putEntry(db, { ...root, ...exitIntentPatch("archived") })
+          }),
+        closedRuntime: {
+          ...runtime,
+          closedExplicitly: true,
+          autoArchived: true,
+          exitTitle: entry.title,
+          exitColor: claudeThreadColor(id),
+        },
+      })
+      exitAfterSave = true
+      return
+    }
+    await writeRuntimeJSON(paths.state, {
+      ...runtime,
+      ...(decision === "preserve"
+        ? {
+            autoArchiveTurnID: current?.autoArchiveTurnID,
+            autoArchiveUserID: current?.autoArchiveUserID,
+            autoArchiveAssistantID: current?.autoArchiveAssistantID,
+          }
+        : {}),
+    })
     const publisher = createSnapshotPublisher({
       directory,
       instanceID,
@@ -201,6 +324,10 @@ export async function handleClaudeHook(
     })
     await notifyCatalogChange(directory)
   })
+  if (exitAfterSave)
+    await (options.exit ?? ((value) => requestBoundExit(value, "Claude")))(
+      binding,
+    )
 }
 export async function commandClaude(
   action: ExitIntent,
@@ -223,13 +350,29 @@ export async function commandClaude(
       snapshot.process.bootID !== binding.process.bootID
     )
       throw new Error("La sesión Claude no coincide")
-    mutateClaude(defaultClaudeStorePath(env), (db) => {
+    const summary = mutateClaude(defaultClaudeStorePath(env), (db) => {
       const entry = getEntry(db, snapshot.observation.sessionID)
       if (!entry) throw new Error("Conversación Claude no registrada")
       putEntry(db, {
         ...entry,
         ...exitIntentPatch(action),
       })
+      return entry
+    })
+    await writeRuntimeJSON(paths.state, {
+      schemaVersion: 1,
+      sessionID: summary.sessionID,
+      binding,
+      opened: true,
+      activity: "stopped",
+      pendingQuestions: [],
+      toolIDs: {},
+      exitTitle: summary.title,
+      exitColor: claudeThreadColor(summary.sessionID),
+      manualArchived: action === "archived",
+      ...(action === "keep"
+        ? { exitIntent: "keep" }
+        : { closedExplicitly: true }),
     })
     await unlink(paths.snapshot)
     await notifyCatalogChange(directory)

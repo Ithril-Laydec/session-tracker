@@ -976,7 +976,7 @@ test("Claude titles retain their local identity accent across rename, selection,
 test("client labels use distinct brand colors in session and priority views", () => {
   const examples = [
     { session: row("claude", { client: "claude" }), label: "Claude", code: "38;2;217;119;87" },
-    { session: row("codex", { client: "codex" }), label: "Codex", code: "38;2;229;231;235" },
+    { session: row("codex", { client: "codex" }), label: "Codex", code: "38;2;96;141;204" },
     { session: row("opencode"), label: "OpenCode", code: "38;2;156;163;175" },
     { session: row("local", { client: "codex", localProvider: "ollama" }), label: "Local", code: "38;2;249;226;175" },
   ]
@@ -997,7 +997,7 @@ test("mixed-client priority labels retain individual colors and clipping never c
   const directories = priorityDirectoryRows(sessions)
   const output = formatPriorityDirectories(directories, { color: true, width: 160 })
   expect(output).toContain("\x1b[38;2;217;119;87mClaude\x1b[0m")
-  expect(output).toContain("\x1b[38;2;229;231;235mCodex\x1b[0m")
+  expect(output).toContain("\x1b[38;2;96;141;204mCodex\x1b[0m")
   for (let width = 1; width <= 160; width++) {
     const options = { width, interactive: true, selectedID: sessions[0]!.directory }
     const plain = formatPriorityDirectories(directories, { ...options, color: false })

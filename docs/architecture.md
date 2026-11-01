@@ -17,7 +17,9 @@ they are not independent trackers with copies of the common rules.
 | `lib/priority-updates.ts` | Batch validation, expected-state checks and idempotent replay patches for every store |
 | `lib/process-binding.ts` | Actual process ancestry, boot/start-time identity, client selection, liveness and PID-pinned exit |
 | `lib/runtime.ts`, `lib/snapshot.ts` | Private runtime paths, atomic JSON writes and shared desktop observations |
+| `lib/auto-archive.ts` | Shared auto-archive eligibility, final marker, cancellation decision and durable completion protocol |
 | `lib/exit-command.ts`, `bin/tracker-command.ts` | One command validation/dispatch/error boundary for external archive/stash/keep commands |
+| `bin/tracked_terminal.py` and native Python adapters | One terminal supervisor, restored shell and process-verified resume/archive summary for both CLIs |
 | `lib/client.ts`, `lib/client-colors.ts`, `lib/thread-color.ts` | Qualified identities, client labels/colors and stable conversation accents |
 | Listing, priorities, desktop, jump and recovery consumers | Shared organization and presentation across clients |
 
@@ -75,3 +77,9 @@ adapter suites retain coverage for keep, explicit quit, crashes, subagents,
 compaction, persistence failures and recovery. Process-exit tests signal only
 short-lived fixture children; desktop tests use mocks rather than the real i3,
 Kitty or personal conversation databases.
+
+Auto-archive uses the same core for Codex and Claude. Codex supplies its native
+turn ID; Claude supplies a disposable turn token backed by native principal
+transcript user/assistant UUID evidence. Their adapters retain only the identity
+checks the native APIs require. `bin/auto-archive.ts` selects the nearest native
+client; creating or editing the skill never calls that helper automatically.

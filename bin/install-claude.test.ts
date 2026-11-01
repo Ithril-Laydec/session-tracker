@@ -36,6 +36,7 @@ test("Claude installer preserves existing hooks/settings, backs up once and is i
       await readFile(join(config, "settings.json"), "utf8"),
     )
     expect(settings.theme).toBe("dark")
+    expect(settings.hooks.PreCompact).toBeDefined()
     const hooks = settings.hooks.Stop.flatMap((group: any) => group.hooks)
     expect(hooks).toHaveLength(2)
     expect(hooks[0].command).toBe("echo existing")

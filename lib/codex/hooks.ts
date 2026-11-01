@@ -1,3 +1,4 @@
+import { autoArchiveDecision, commitAutoArchive } from "../auto-archive"
 import { openTerminalPatch, exitIntentPatch } from "../lifecycle"
 import { readFile, unlink } from "node:fs/promises"
 import { isDeepStrictEqual } from "node:util"
@@ -117,26 +118,23 @@ export async function handleCodexHook(input: unknown, options: {
     // A new prompt, interruption, compaction or session start invalidates the
     // request. Child hooks have already been rejected by transcript identity.
     const pending = same && isDeepStrictEqual(same.binding, binding) ? same.autoArchiveTurnID : undefined
-    const sameTurn = !!pending && pending === hook.turn_id && pending === same?.turnID
-    const cancels = ["UserPromptSubmit", "Interrupt", "SessionStart", "PreCompact"].includes(hook.hook_event_name)
-    if (pending && !cancels) {
-      if (hook.hook_event_name === "Stop" && sameTurn) {
-        if (hook.autoArchiveFinal && activity.activity === "stopped" && !root.degraded
-          && isDeepStrictEqual(same.binding, binding) && await ports.alive(binding)) {
-          await ports.archive(database, home, hook.session_id)
-          await writeRuntime(paths.state, { ...runtime, closedExplicitly: true,
-            autoArchived: true, exitTitle: root.title, exitColor: codexThreadColor(hook.session_id) })
-          await unlink(paths.snapshot).catch((error: NodeJS.ErrnoException) => {
-            if (error.code !== "ENOENT") throw error
-          })
-          await notifyCatalogChange(directory)
-          exitAfterSave = true
-          return
-        }
-      } else {
-        runtime.autoArchiveTurnID = pending
-      }
+    const decision = autoArchiveDecision({
+      pending, currentTurn: same?.turnID, stopTurn: hook.turn_id,
+      stop: hook.hook_event_name === "Stop",
+      cancel: ["UserPromptSubmit", "Interrupt", "SessionStart", "PreCompact"].includes(hook.hook_event_name),
+      final: hook.autoArchiveFinal === true, activity: activity.activity,
+      healthy: !!pending && hook.hook_event_name === "Stop" && !root.degraded && !!same && isDeepStrictEqual(same.binding, binding) && await ports.alive(binding),
+    })
+    if (decision === "archive") {
+      await commitAutoArchive({ archive: () => ports.archive(database, home, hook.session_id),
+        statePath: paths.state, snapshotPath: paths.snapshot, directory,
+        closedRuntime: { ...runtime, closedExplicitly: true, autoArchived: true,
+          exitTitle: root.title, exitColor: codexThreadColor(hook.session_id) },
+      })
+      exitAfterSave = true
+      return
     }
+    if (decision === "preserve") runtime.autoArchiveTurnID = pending
     const observation = {
       client: "codex" as const, sessionID: hook.session_id, directory: root.directory, title: root.title,
       lifecycle: state.lifecycle, terminal: state.terminal ?? "open", activity: activity.activity,

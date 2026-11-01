@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from "node:util"
+import { assertAutoArchiveTurn } from "../auto-archive"
 import { withFileLock } from "../file-lock"
 import type { RootCatalogRow } from "../catalog"
 import { getCodexRootSession } from "./catalog"
@@ -27,13 +27,7 @@ export async function requestAutoArchive(options: {
   await withFileLock(paths.lock, async () => {
     const current = await readRuntime(paths.state)
     const root = ports.root(defaultCodexDatabasePath(env), id)
-    if (!root || root.sessionID !== id || root.client !== "codex" || root.degraded
-      || !current || current.sessionID !== id || !isDeepStrictEqual(current.binding, binding)
-      || !current.opened || current.ended || current.closedExplicitly || current.exitIntent
-      || !current.turnID || current.activity !== "working" || current.pendingQuestions?.length
-      || !await ports.alive(binding)) {
-      throw new Error("Auto-archive requiere el turno activo de una conversación principal verificada, sin preguntas pendientes")
-    }
-    await writeRuntime(paths.state, { ...current, autoArchiveTurnID: current.turnID })
+    const turnID = assertAutoArchiveTurn("codex", id, root, current, binding, await ports.alive(binding))
+    await writeRuntime(paths.state, { ...current!, autoArchiveTurnID: turnID })
   })
 }

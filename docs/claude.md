@@ -13,7 +13,8 @@ that file. Run it again after moving the checkout. The current hook registration
 includes `StopFailure`, `PostToolBatch` and MCP elicitation events; use a current
 Claude Code version supporting those events. Start a new terminal client after
 installation. `bin/claude-tracked --dangerously-skip-permissions` launches the
-installed Claude binary with tracker commands in PATH; it does not start a daemon.
+installed Claude binary with tracker commands in PATH and the same terminal
+supervisor used by Codex; it does not start a daemon.
 
 Claude offers no native attachment metadata API equivalent to Codex. Tracker
 organization, terminal intent, priorities and recovery placement therefore live
@@ -77,8 +78,8 @@ short-lived fixture processes. They never invoke i3/kitty against the desktop.
 
 ## Selector colors
 
-The CLIENT column uses terracotta for Claude (`#d97757`), off-white for Codex
-(`#e5e7eb`), gray for OpenCode (`#9ca3af`) and pale yellow for Local (`#f9e2af`).
+The CLIENT column uses terracotta for Claude (`#d97757`), medium blue for Codex
+(`#608dcc`), gray for OpenCode (`#9ca3af`) and pale yellow for Local (`#f9e2af`).
 Directory priority rows keep each client label's own color when several clients
 share a directory.
 
@@ -91,3 +92,54 @@ sequences. Codex's existing UUID assignments remain unchanged.
 
 The reusable core and native adapter boundaries are described in
 [the architecture guide](architecture.md).
+
+## Auto-archive after the final response
+
+The shared `auto-archive` skill uses `bin/auto-archive.ts`, which detects the
+nearest verified native client and selects the Claude or Codex adapter. Its
+shared core validates the active principal turn, the exact final-line marker,
+cancellation and commit-before-exit. It never archives merely because a marker
+appears in a response. Explicit user authorization and the helper request are
+required first.
+
+Claude has no Codex-style hook `turn_id`. Its adapter creates a disposable turn
+token at `UserPromptSubmit`; arming records only the current native user-message
+UUID and assistant UUID from the principal transcript. Stop requires a new native
+assistant message with the final marker and the same user anchor, plus the marker
+in the native hook payload. Tool-result rows, sidechains and subagent transcripts
+are excluded. Transcripts are streamed to derive IDs/booleans; no message contents
+are stored in the tracker runtime.
+
+New input, session start/end, compaction and StopFailure cancel the request.
+Missing/foreign Stop identity cannot consume the principal request. Pending input
+or a dead process prevents closure. The sidecar archive and closed runtime are
+committed before removing presence and requesting the common PID-pinned exit.
+A failed metadata write prevents exit; a failed exit leaves archived state closed.
+
+Re-run `scripts/install-claude.py` after updating, so `PreCompact` is registered.
+An already-open Claude conversation must receive a new prompt before arming; older
+runtime without a verified active-turn token is rejected. The helper supports
+standard principal transcripts under the configured Claude home's `projects/`
+directory and rejects unverifiable/custom transcript paths.
+
+## Terminal exit summary
+
+`claude-tracked` and `codex-tracked` share `bin/tracked_terminal.py` for output
+relay, process-bound summary validation and exact terminal restoration. Native
+CLI mode detection and Codex bootstrap/finalizer/footer handling stay in small
+adapters. Claude print/help/version and administrative subcommands pass directly
+to its native binary without PTY supervision or injected Codex flags.
+
+After a manual archive, the wrapper prints `Archived.`; auto-archive prints
+`Auto-archived.`. Both precede `cl --resume <ID>` and the title, with the same
+stable conversation accent used by the selector. In Kitty only the resume command
+is an OSC 8 link to `claude-session:///<UUID>`; the ID is literal and retains its
+color. `NO_COLOR` disables color while retaining the link. Terminal controls in
+titles and state belonging to another process/boot are rejected or sanitized.
+Stash/keep retain the resume command and title without claiming an archive.
+
+Hooks only save summary metadata before signaling the verified native process;
+they never print into the TUI. The waiting wrapper restores the terminal before
+printing. Start a new `cl` invocation to get this supervision: a Claude process
+started by the earlier exec-only launcher cannot acquire a parent wrapper
+retroactively. Existing conversation data and resume IDs are unchanged.
