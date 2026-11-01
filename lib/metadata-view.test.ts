@@ -21,7 +21,7 @@ function fixture() {
   return path
 }
 
-function snapshot(client?: "codex"): SnapshotFile {
+function snapshot(client?: "codex" | "claude"): SnapshotFile {
   const content: DesktopSnapshot = {
     schemaVersion: 1, instanceID: client ?? "opencode",
     process: { pid: 1, startTicks: "1", bootID: "boot" }, kitty: null,
@@ -92,4 +92,15 @@ test("invalid metadata stays hidden rather than being mistaken for a database ou
   database.query("UPDATE session SET metadata=?").run("{bad-json")
   database.close()
   expect(applyStoredStates(path, [snapshot()])).toEqual([])
+})
+
+
+test("healthy Claude metadata is independent of Codex metadata failure", async () => {
+  const { mutateClaude, putEntry } = await import("./claude/store")
+  const path=fixture(),store=join(path,"..","claude.sqlite")
+  mutateClaude(store,db=>putEntry(db,{client:"claude",schemaVersion:1,sessionID:"same",directory:"/project",title:"Claude",lifecycle:"open",terminal:"open",priority:0,lastActivityAt:1,updatedAt:1,degraded:false}))
+  const result=observations(applyStoredStates(path,[snapshot("claude"),snapshot("codex")],{claudeStorePath:store,codexDatabasePath:"/missing-codex.sqlite",readCodexState(){throw new Error("Codex unavailable")}}))
+  expect(result.find(row=>row.client==="claude")!.activity).toBe("asking")
+  expect(result.find(row=>row.client==="claude")!.error).toBeUndefined()
+  expect(result.find(row=>row.client==="codex")!.activity).toBeNull()
 })

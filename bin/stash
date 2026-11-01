@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 TRACKER_SCRIPT="$(realpath -- "${BASH_SOURCE[0]}")"
-TRACKER_BUN="$(command -v bun || true)"
-if [[ -z "$TRACKER_BUN" ]]; then TRACKER_BUN="$HOME/.bun/bin/bun"; fi
-exec "$TRACKER_BUN" "${TRACKER_SCRIPT%/*}/codex-command.ts" stashed "$@"
+exec "${TRACKER_SCRIPT%/*}/tracker-command" stashed "$@"

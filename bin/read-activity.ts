@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { listClaudeEntries } from "../lib/claude/store"
 import { createInterface } from "node:readline"
 import { readLastActivities } from "../lib/catalog"
 import { readCodexLastActivities } from "../lib/codex/catalog"
@@ -23,6 +24,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (codexIDs.length) {
       if (!codexDatabasePath) throw new Error("Missing Codex database path")
       for (const [id, date] of Object.entries(readCodexLastActivities(codexDatabasePath, codexIDs))) values[`codex:${id}`] = date
+    }
+    if (process.argv[4]) {
+      const selected=new Set(refs.filter(ref=>clientOf(ref)==="claude").map(ref=>ref.sessionID))
+      for(const row of listClaudeEntries(process.argv[4])) if(selected.has(row.sessionID)) values[`claude:${row.sessionID}`]=row.lastActivityAt
     }
     process.stdout.write(JSON.stringify({ id, values }) + "\n")
   } catch (error) {

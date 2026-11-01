@@ -26,6 +26,13 @@ test("Codex titles keep their identity color across selection, rename, archive a
   expect(formatListing([{ ...session, client: "opencode" }], { color: true })).toContain("\x1b[37mOriginal")
 })
 
+test("local Codex sessions appear as Local in both session and priority views", () => {
+  const local = row("local", { client: "codex", localProvider: "ollama", localModel: "qwen3:14b" })
+  expect(formatListing([local], { color: false }).split("\n")[1]!.trimEnd()).toEndWith("Local")
+  expect(formatPriorityDirectories(priorityDirectoryRows([local]), { color: false }).split("\n")[1]!.trimEnd()).toEndWith("Local")
+  expect(formatListing([local], { color: true })).toMatch(/\x1b\[38;2;249;226;175mLocal\s+\x1b\[0m/)
+})
+
 function input() {
   const queued: IteratorResult<UIKey>[] = []
   let waiting: ((value: IteratorResult<UIKey>) => void) | undefined
@@ -951,4 +958,52 @@ describe("st interaction", () => {
       if (target === "render") expect(app.unsubscribed).toBe(1)
     }
   })
+})
+
+test("Claude titles retain their local identity accent across rename, selection, archive and priority views", () => {
+  const session = row("00000000-0000-0000-0000-000000000001", { client: "claude", title: "Claude original" })
+  const color = "\x1b[38;2;148;226;213m"
+  expect(formatListing([session], { color: true })).toContain(color + "Claude original")
+  expect(formatListing([{ ...session, title: "Claude renamed" }], {
+    color: true, interactive: true, selectedID: `claude:${session.sessionID}`,
+  })).toContain(color + "Claude renamed")
+  expect(formatListing([{ ...session, lifecycle: "archived" }], { color: true }))
+    .toContain("\x1b[2;38;2;148;226;213mClaude original")
+  expect(formatPriorityDirectories(priorityDirectoryRows([session]), { color: true })).toContain(color + "Claude original")
+  expect(formatListing([session], { color: false })).not.toContain("\x1b")
+})
+
+test("client labels use distinct brand colors in session and priority views", () => {
+  const examples = [
+    { session: row("claude", { client: "claude" }), label: "Claude", code: "38;2;217;119;87" },
+    { session: row("codex", { client: "codex" }), label: "Codex", code: "38;2;229;231;235" },
+    { session: row("opencode"), label: "OpenCode", code: "38;2;156;163;175" },
+    { session: row("local", { client: "codex", localProvider: "ollama" }), label: "Local", code: "38;2;249;226;175" },
+  ]
+  for (const { session, label, code } of examples) {
+    for (const selected of [false, true]) {
+      const options = { color: true, width: 160, interactive: selected, selectedID: selected ? (session.client ? `${session.client}:` : "") + session.sessionID : undefined }
+      const output = formatListing([session], options)
+      expect(output).toContain(`\x1b[${code}m${label}`)
+      expect(formatPriorityDirectories(priorityDirectoryRows([session]), { ...options, selectedID: selected ? session.directory : undefined }))
+        .toContain(`\x1b[${code}m${label}`)
+      expect(stripVTControlCharacters(output)).toBe(formatListing([session], { ...options, color: false }))
+    }
+  }
+})
+
+test("mixed-client priority labels retain individual colors and clipping never changes column width", () => {
+  const sessions = [row("one", { client: "claude" }), row("two", { client: "codex" })]
+  const directories = priorityDirectoryRows(sessions)
+  const output = formatPriorityDirectories(directories, { color: true, width: 160 })
+  expect(output).toContain("\x1b[38;2;217;119;87mClaude\x1b[0m")
+  expect(output).toContain("\x1b[38;2;229;231;235mCodex\x1b[0m")
+  for (let width = 1; width <= 160; width++) {
+    const options = { width, interactive: true, selectedID: sessions[0]!.directory }
+    const plain = formatPriorityDirectories(directories, { ...options, color: false })
+    const colored = formatPriorityDirectories(directories, { ...options, color: true })
+    const content = (value: string) => value.split("\n").map(line => line.trimEnd()).join("\n")
+    expect(content(stripVTControlCharacters(colored))).toBe(content(plain))
+    for (const line of colored.split("\n")) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(width)
+  }
 })

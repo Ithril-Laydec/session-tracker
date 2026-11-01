@@ -1,3 +1,4 @@
+import { openTerminalPatch, closeTerminalPatch } from "./lifecycle"
 import {
   METADATA_KEY, activityFor, isLifecycle, readState, record,
   type Lifecycle, type Observation, type SessionSource, type TrackerState,
@@ -39,10 +40,10 @@ export function createTracker(source: SessionSource, now: () => number = Date.no
     return next
   }
   return {
-    open: (id) => mutate(id, (state) => ({ ...state, terminal: "open" })),
+    open: (id) => mutate(id, (state) => ({ ...state, ...openTerminalPatch() })),
     close: (id, lifecycle) => {
       if (lifecycle !== undefined && !isLifecycle(lifecycle)) return Promise.reject(new Error("Invalid lifecycle"))
-      return mutate(id, (state) => ({ ...state, terminal: "closed", ...(lifecycle === undefined ? {} : { lifecycle }) }))
+      return mutate(id, (state) => ({ ...state, ...closeTerminalPatch(lifecycle) }))
     },
     setLifecycle: (id, lifecycle) => {
       if (!isLifecycle(lifecycle)) return Promise.reject(new Error("Invalid lifecycle"))

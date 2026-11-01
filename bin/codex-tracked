@@ -116,7 +116,7 @@ def finish_session_tracking(identity):
         return False
 
 
-def closed_summary(identity):
+def closed_summary(identity, arguments):
     """Only the owner wrapper prints, after restoring the terminal; hooks stay silent."""
     if identity is None or not os.environ.get("XDG_RUNTIME_DIR"):
         return
@@ -145,7 +145,11 @@ def closed_summary(identity):
             session_id = f"\x1b[{color}m{session_id}\x1b[0m"
         archive_label = "Auto-archived." if state.get("autoArchived") is True else "Archived." if state.get("manualArchived") is True else ""
         prefix = (f"\x1b[90m{archive_label}\x1b[0m\n" if colored else f"{archive_label}\n") if archive_label else ""
-        command = f"co resume {session_id}"
+        local_qwen = "--oss" in arguments and any(
+            arguments[index] in ("--model", "-m") and arguments[index + 1] in ("qwen3:14b", "qwen3-loc:14b")
+            for index in range(len(arguments) - 1)
+        )
+        command = f"{'loc' if local_qwen else 'co'} resume {session_id}"
         if os.environ.get("KITTY_WINDOW_ID") and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", resume_id):
             command = f"\x1b]8;;codex-session:///{resume_id}\x1b\\{command}\x1b]8;;\x1b\\"
         return f"{prefix}{command}\n{title}\n"
@@ -373,7 +377,7 @@ def main():
         close_failed = False
         if status == 0 and pending_signal is None and identity is not None:
             close_failed = not finish_session_tracking(identity)
-        summary = closed_summary(identity) if status is not None else None
+        summary = closed_summary(identity, arguments) if status is not None else None
         try:
             relay.output.finish(bool(summary))
         except OSError:

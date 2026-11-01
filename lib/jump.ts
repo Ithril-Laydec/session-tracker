@@ -1,3 +1,4 @@
+import { defaultClaudeStorePath } from "./claude/paths"
 import { createDesktopPorts } from "./desktop-runtime"
 import { resolve } from "node:path"
 import { clientOf, sessionKey, type SessionRef } from "./client"
@@ -78,6 +79,8 @@ function memoDesktop(ports: DesktopPorts): DesktopPorts {
 export async function jumpCandidate(options: {
   databasePath: string
   codexDatabasePath?: string
+  claudeStorePath?: string
+  includeClaude?: boolean
   includeCodex?: boolean
   priorityJournal?: string
   runtimeDirectory?: string
@@ -87,7 +90,7 @@ export async function jumpCandidate(options: {
   const ports = memoDesktop(options.ports ?? createDesktopPorts(options.runtimeDirectory!))
   const loaded = await loadListing({ ...options, ports })
   const rows = options.priorityJournal ? projectPriorityIntent(loaded, {
-    databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal,
+    databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, claudeStorePath: options.claudeStorePath ?? defaultClaudeStorePath(), journalPath: options.priorityJournal,
   }) : projectDirectoryPriorities(loaded)
   if (!rows.length) return
   const sessions = new Map(rows.map((row) => [sessionKey(row), row]))
@@ -96,6 +99,7 @@ export async function jumpCandidate(options: {
     const snapshot = parseSnapshot(file.content)
     if (!snapshot || !snapshot.kitty || !sessions.has(sessionKey(snapshot.observation))) return []
     if (clientOf(snapshot.observation) === "codex" && snapshot.codexDatabasePath && codexDatabasePath && resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath)) return []
+    if (clientOf(snapshot.observation) === "claude" && snapshot.claudeStorePath && resolve(snapshot.claudeStorePath) !== resolve(options.claudeStorePath ?? defaultClaudeStorePath())) return []
     return [snapshot]
   })
   if (!snapshots.length) return

@@ -11,6 +11,8 @@ export interface RootCatalogRow extends Omit<CatalogRow, "schemaVersion" | "term
   priority: number
   lastActivityAt: number | null
   degraded: boolean
+  localProvider?: "ollama" | "lmstudio"
+  localModel?: string
 }
 
 /** Conversation activity comes from message/part timestamps, never metadata edits. */

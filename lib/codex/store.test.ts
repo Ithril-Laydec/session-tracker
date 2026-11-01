@@ -79,6 +79,21 @@ test("native catalog includes historical roots, excludes both source and edge su
   } finally { f.db.close() }
 })
 
+test("native Codex provider and model identify local sessions without tracker metadata", () => {
+  const f = fixture()
+  try {
+    f.root("local"); f.root("cloud")
+    f.db.exec("ALTER TABLE threads ADD COLUMN model_provider TEXT; ALTER TABLE threads ADD COLUMN model TEXT")
+    f.db.query("UPDATE threads SET model_provider=?, model=? WHERE id=?").run("ollama", "qwen3:14b", "local")
+    f.db.query("UPDATE threads SET model_provider=?, model=? WHERE id=?").run("openai", "gpt-6-sol", "cloud")
+    expect(getCodexRootSession(f.path, "local")).toMatchObject({ localProvider: "ollama", localModel: "qwen3:14b" })
+    expect(getCodexRootSession(f.path, "cloud")?.localProvider).toBeUndefined()
+    f.db.query("UPDATE threads SET model=NULL WHERE id=?").run("local")
+    expect(getCodexRootSession(f.path, "local")).toMatchObject({ localProvider: "ollama" })
+    expect(getCodexRootSession(f.path, "local")?.localModel).toBeUndefined()
+  } finally { f.db.close() }
+})
+
 test("hook identity requires the root's native transcript and never trusts the parent's shared session id", () => {
   const f = fixture()
   try {
@@ -279,12 +294,15 @@ test("recovery includes every terminal-open root regardless of organization and 
     f.root("closed"); f.attachment("closed", journal("closed", 1, { terminal: "closed" }))
     f.root("legacy"); f.root("child", '{"subagent":"review"}')
     f.attachment("child", journal("child", 1, { terminal: "open" }))
+    f.db.exec("ALTER TABLE threads ADD COLUMN model_provider TEXT; ALTER TABLE threads ADD COLUMN model TEXT")
+    f.db.query("UPDATE threads SET model_provider=?, model=? WHERE id=?").run("ollama", "qwen3:14b", "open")
     const rows = listCodexRecoverySessions(f.path, f.home)
     expect(rows.map((row) => row.sessionID)).toEqual(["archived", "open", "stashed"])
     for (const row of rows) {
       expect(row.client).toBe("codex")
       expect(row.recovery).toEqual({ codexHome: f.home, codexDatabasePath: f.path })
     }
+    expect(rows.find((row) => row.sessionID === "open")).toMatchObject({ localProvider: "ollama", localModel: "qwen3:14b" })
   } finally { f.db.close() }
 })
 

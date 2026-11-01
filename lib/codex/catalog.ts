@@ -30,6 +30,7 @@ function catalogRows(databasePath: string, sessionID?: string): Array<RootCatalo
       updatedAt: row.updatedAt, lastActivityAt: row.lastActivityAt,
       lifecycle: row.archived ? "archived" : "open", schemaVersion: null,
       terminal: null, priority: 0, degraded: false,
+      ...(row.localProvider ? { localProvider: row.localProvider, ...(row.localModel ? { localModel: row.localModel } : {}) } : {}),
     }
     try {
       const entry = decodeCodexJournal(row.id, row.attachments)

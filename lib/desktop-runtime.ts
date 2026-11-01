@@ -8,7 +8,7 @@ import { assertWorkspaceReady } from "./workspace-layout"
 
 const exec = promisify(execFile)
 
-export function createDesktopPorts(runtimeDirectory: string, databasePath?: string, codexDatabasePath?: string): DesktopPorts {
+export function createDesktopPorts(runtimeDirectory: string, databasePath?: string, codexDatabasePath?: string, claudeStorePath?: string): DesktopPorts {
   return {
     now: () => Date.now(),
     async readSnapshots() {
@@ -26,7 +26,7 @@ export function createDesktopPorts(runtimeDirectory: string, databasePath?: stri
         } catch { return undefined }
       }))
       const available = files.filter((file) => file !== undefined)
-      return databasePath ? applyStoredStates(databasePath, available, { codexDatabasePath }) : available
+      return databasePath ? applyStoredStates(databasePath, available, { codexDatabasePath, claudeStorePath }) : available
     },
     async readBootID() { return (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim() },
     async readProcess(pid) {

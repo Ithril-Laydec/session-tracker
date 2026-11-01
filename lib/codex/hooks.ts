@@ -1,3 +1,4 @@
+import { openTerminalPatch, exitIntentPatch } from "../lifecycle"
 import { readFile, unlink } from "node:fs/promises"
 import { isDeepStrictEqual } from "node:util"
 import type { RootCatalogRow } from "../catalog"
@@ -31,11 +32,11 @@ const defaultPorts: CodexHookPorts = {
   resolve: resolveCodexHookThread,
   open: (databasePath, home, sessionID, interaction) => updateCodexState({
     databasePath, codexHome: home, sessionID,
-    update: () => ({ terminal: "open", ...(interaction ? { lifecycle: "open" } : {}) }),
+    update: () => openTerminalPatch(interaction),
   }),
   now: Date.now,
   archive: (databasePath, home, sessionID) => updateCodexState({
-    databasePath, codexHome: home, sessionID, update: () => ({ lifecycle: "archived", terminal: "closed" }),
+    databasePath, codexHome: home, sessionID, update: () => exitIntentPatch("archived"),
   }),
   exit: requestExit,
 }

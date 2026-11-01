@@ -10,6 +10,10 @@ afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(p
 test("resume routes native IDs to the corresponding wrapper and enables YOLO for Codex", () => {
   expect(resumeCommand({ sessionID: "ses_root" })).toEqual(["op", "--session", "ses_root"])
   expect(resumeCommand({ client: "codex", sessionID: "native-uuid" })).toEqual(["codex-tracked", "resume", "--yolo", "native-uuid"])
+  expect(resumeCommand({ client: "codex", sessionID: "local-uuid", localProvider: "ollama", localModel: "qwen3:14b" })).toEqual([
+    "codex-tracked", "--oss", "--local-provider", "ollama", "--model", "qwen3:14b", "resume", "--yolo", "local-uuid",
+  ])
+  expect(() => resumeCommand({ client: "codex", sessionID: "local-uuid", localProvider: "ollama" })).toThrow()
   expect(() => resumeCommand({ client: "codex", sessionID: "id; arbitrary" })).toThrow()
 })
 

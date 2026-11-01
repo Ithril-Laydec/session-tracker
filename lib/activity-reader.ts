@@ -3,7 +3,7 @@ import { createInterface, type Interface } from "node:readline"
 import { fileURLToPath } from "node:url"
 
 /** SQLite history reads run outside the input/render process, only for requested rows. */
-export function createActivityReader(databasePath: string, codexDatabasePath?: string) {
+export function createActivityReader(databasePath: string, codexDatabasePath?: string, claudeStorePath?: string) {
   let child: ChildProcessWithoutNullStreams | undefined
   let lines: Interface | undefined
   let stopped = false
@@ -20,7 +20,7 @@ export function createActivityReader(databasePath: string, codexDatabasePath?: s
     if (stopped) throw new Error("Activity reader is closed")
     if (child) return child
     const process = spawn(globalThis.process.execPath, [fileURLToPath(new URL("../bin/read-activity.ts", import.meta.url)), databasePath,
-      ...(codexDatabasePath ? [codexDatabasePath] : [])], { stdio: "pipe" })
+      codexDatabasePath ?? "", claudeStorePath ?? ""], { stdio: "pipe" })
     child = process
     lines = createInterface({ input: process.stdout })
     // Bound diagnostic capture; history payloads never travel through this channel.

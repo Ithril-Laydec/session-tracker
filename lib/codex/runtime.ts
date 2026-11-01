@@ -1,13 +1,13 @@
-import { readFile, readlink, mkdir, rename, unlink, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
-import { parseProcStat, type ProcessIdentity } from "../snapshot"
+import { isPendingQuestions } from "../question-state"
+import { clientRuntimeInstance, clientRuntimePaths, clearClientRuntime, readRuntimeJSON, writeRuntimeJSON } from "../runtime"
+export { runtimeDirectory, ensureRuntime } from "../runtime"
+import { basename } from "node:path"
+import { findClientBinding, processReader, type ClientBinding, type ProcessReader } from "../process-binding"
+export { bindingAlive, processReader, type ProcessReader } from "../process-binding"
 import { record } from "../model"
 import type { HookActivity } from "./hook-state"
 
-export interface CodexBinding {
-  process: ProcessIdentity
-  kitty: ProcessIdentity | null
-}
+export type CodexBinding = ClientBinding
 export interface CodexRuntime extends HookActivity {
   schemaVersion: 1
   sessionID: string
@@ -22,19 +22,6 @@ export interface CodexRuntime extends HookActivity {
   autoArchived?: boolean
   manualArchived?: boolean
 }
-export interface ProcessReader {
-  stat(pid: number): Promise<string>
-  exe(pid: number): Promise<string>
-  argv(pid: number): Promise<string[]>
-  bootID(): Promise<string>
-}
-export const processReader: ProcessReader = {
-  stat: (pid) => readFile(`/proc/${pid}/stat`, "utf8"),
-  exe: (pid) => readlink(`/proc/${pid}/exe`),
-  argv: async (pid) => (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0").filter(Boolean),
-  bootID: async () => (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(),
-}
-
 const NON_INTERACTIVE = new Set([
   "agents", "exec", "e", "review", "login", "logout", "mcp", "plugin",
   "app-server", "remote-control", "completion", "update", "doctor", "sandbox",
@@ -61,56 +48,24 @@ function isLocalTui(args: string[]): boolean {
   return firstPositional === undefined || !NON_INTERACTIVE.has(firstPositional)
 }
 
-/** Bind to a real ancestor TUI, never a PID supplied by an untrusted prompt or a stale file. */
-export async function findCodexBinding(reader: ProcessReader = processReader, from = process.ppid): Promise<CodexBinding | undefined> {
-  const bootID = await reader.bootID()
-  let pid = from
-  let codex: ProcessIdentity | undefined
-  let kitty: ProcessIdentity | null = null
-  const seen = new Set<number>()
-  while (pid > 1 && !seen.has(pid)) {
-    seen.add(pid)
-    let info: ReturnType<typeof parseProcStat>
-    try { info = parseProcStat(await reader.stat(pid)) } catch { break }
-    if (!codex && info.name === "codex") {
-      const executable = basename(await reader.exe(pid)).replace(/ \(deleted\)$/, "")
-      const argv = await reader.argv(pid)
-      // A shared server cannot establish which terminal invoked a hook.
-      if (executable === "codex") {
-        if (!isLocalTui(argv.slice(1))) return
-        codex = { pid, startTicks: info.startTicks, bootID }
-      }
-    }
-    if (info.name === "kitty") { kitty = { pid, startTicks: info.startTicks, bootID }; break }
-    pid = info.parentPID
-  }
-  return codex ? { process: codex, kitty } : undefined
+/** Codex's native CLI policy stays in its adapter. */
+export const codexBindingMatcher = {
+  candidate: (name: string) => name === "codex",
+  classify(executable: string, argv: string[]): "interactive" | "unsupported" | undefined {
+    if (basename(executable) !== "codex") return
+    return isLocalTui(argv.slice(1)) ? "interactive" : "unsupported"
+  },
+}
+export function findCodexBinding(reader: ProcessReader = processReader, from = process.ppid): Promise<CodexBinding | undefined> {
+  return findClientBinding(codexBindingMatcher, reader, from)
 }
 
-export async function bindingAlive(binding: CodexBinding, reader: ProcessReader = processReader): Promise<boolean> {
-  try {
-    if (await reader.bootID() !== binding.process.bootID) return false
-    const text = await reader.stat(binding.process.pid)
-    const state = text.slice(text.lastIndexOf(")") + 1).trim().split(/\s+/)[0]
-    return !["Z", "X"].includes(state ?? "") && parseProcStat(text).startTicks === binding.process.startTicks
-  } catch { return false }
-}
-
-export function runtimeDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  if (!env.XDG_RUNTIME_DIR) throw new Error("XDG_RUNTIME_DIR no está disponible")
-  return join(env.XDG_RUNTIME_DIR, "opencode-session-tracker-v2")
-}
-export function runtimeInstance(binding: CodexBinding): string {
-  return `codex-${binding.process.pid}-${binding.process.startTicks}`
-}
-export function runtimePaths(directory: string, binding: CodexBinding) {
-  const instance = runtimeInstance(binding)
-  return { snapshot: join(directory, `${instance}.json`), state: join(directory, `.${instance}.state`), lock: join(directory, `.${instance}.lock`) }
-}
+export function runtimeInstance(binding: CodexBinding): string { return clientRuntimeInstance("codex", binding) }
+export function runtimePaths(directory: string, binding: CodexBinding) { return clientRuntimePaths(directory, "codex", binding) }
 
 export async function readRuntime(path: string): Promise<CodexRuntime | undefined> {
   try {
-    const value: unknown = JSON.parse(await readFile(path, "utf8"))
+    const value: unknown = await readRuntimeJSON(path)
     if (record(value) && value.schemaVersion === 1 && typeof value.sessionID === "string"
       && [null, "working", "stopped", "asking"].includes(value.activity as never)
       && (value.opened === undefined || typeof value.opened === "boolean")
@@ -122,22 +77,9 @@ export async function readRuntime(path: string): Promise<CodexRuntime | undefine
       && (value.manualArchived === undefined || typeof value.manualArchived === "boolean")
       && (value.exitColor === undefined || (typeof value.exitColor === "string" && /^38;2;\d{1,3};\d{1,3};\d{1,3}$/.test(value.exitColor)))
       && (value.exitIntent === undefined || value.exitIntent === "keep")
-      && (value.pendingQuestions === undefined || (Array.isArray(value.pendingQuestions)
-        && value.pendingQuestions.every((question) => record(question)
-          && typeof question.id === "string" && !!question.id && typeof question.async === "boolean")))
+      && (value.pendingQuestions === undefined || isPendingQuestions(value.pendingQuestions))
       && record(value.binding) && record(value.binding.process)) return value as unknown as CodexRuntime
   } catch { /* Disposable runtime can be missing after a restart. */ }
 }
-export async function writeRuntime(path: string, value: CodexRuntime): Promise<void> {
-  const tmp = `${path}.${crypto.randomUUID()}.tmp`
-  try { await writeFile(tmp, JSON.stringify(value), { mode: 0o600 }); await rename(tmp, path) }
-  finally { await unlink(tmp).catch(() => {}) }
-}
-export async function clearRuntime(directory: string, binding: CodexBinding): Promise<void> {
-  const paths = runtimePaths(directory, binding)
-  for (const path of [paths.snapshot, paths.state]) await unlink(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error
-  })
-}
-
-export async function ensureRuntime(directory: string) { await mkdir(directory, { recursive: true, mode: 0o700 }) }
+export function writeRuntime(path: string, value: CodexRuntime): Promise<void> { return writeRuntimeJSON(path, value) }
+export function clearRuntime(directory: string, binding: CodexBinding): Promise<void> { return clearClientRuntime(directory, "codex", binding) }

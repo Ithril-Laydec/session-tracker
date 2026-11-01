@@ -13,6 +13,8 @@ export interface RecoveryPlacement {
 export interface RecoveryInfo {
   placement?: RecoveryPlacement
   profile?: "personal" | "gentle-ai"
+  claudeHome?: string
+  claudeStorePath?: string
   codexHome?: string
   codexDatabasePath?: string
 }
@@ -20,6 +22,8 @@ export interface RecoverySession extends SessionRef {
   directory: string
   title: string
   recovery?: RecoveryInfo
+  localProvider?: "ollama" | "lmstudio"
+  localModel?: string
 }
 
 function isPlacement(value: unknown): value is RecoveryPlacement {
@@ -36,6 +40,8 @@ export function readRecoveryInfo(raw: unknown, client: Client = "opencode"): Rec
   } : undefined
   return {
     ...(client === "opencode" ? { profile: raw.profile === "gentle-ai" ? "gentle-ai" as const : "personal" as const } : {}),
+    ...(client === "claude" && typeof raw.claudeHome === "string" && isAbsolute(raw.claudeHome) ? { claudeHome: raw.claudeHome } : {}),
+    ...(client === "claude" && typeof raw.claudeStorePath === "string" && isAbsolute(raw.claudeStorePath) ? { claudeStorePath: raw.claudeStorePath } : {}),
     ...(client === "codex" && typeof raw.codexHome === "string" && isAbsolute(raw.codexHome) ? { codexHome: raw.codexHome } : {}),
     ...(client === "codex" && typeof raw.codexDatabasePath === "string" && isAbsolute(raw.codexDatabasePath) ? { codexDatabasePath: raw.codexDatabasePath } : {}),
     ...(placement ? { placement } : {}),

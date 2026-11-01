@@ -1,3 +1,4 @@
+import { activityWithPending } from "./activity"
 import type { Client } from "./client"
 import { isDirectoryPriority, type DirectoryPriority } from "./directory-priority"
 
@@ -82,8 +83,8 @@ export function readState(session: SourceSession): TrackerState {
   }
 }
 export function activityFor(sessionID: string, live: LiveSnapshot): Activity {
-  if (live.permissions.some((request) => request.sessionID === sessionID)
-    || live.questions.some((request) => request.sessionID === sessionID)) return "asking"
+  const pending = live.permissions.some(request => request.sessionID === sessionID)
+    || live.questions.some(request => request.sessionID === sessionID)
   const status = live.statuses[sessionID]?.type ?? "idle"
-  return status === "busy" || status === "retry" ? "working" : "stopped"
+  return activityWithPending(status === "busy" || status === "retry" ? "working" : "stopped", pending)!
 }

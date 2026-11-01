@@ -406,6 +406,14 @@ test("archived exit prints the conversation in its Codex identity color after re
   expect(actual.finish).toBeNull()
 })
 
+test("a local Qwen exit offers the local resume alias", () => {
+  for (const model of ["qwen3:14b", "qwen3-loc:14b"]) {
+    const actual = runPTY("archive-title", ["--yolo", "--oss", "--local-provider", "ollama", "--model", model])
+    expect(actual.output).toContain("loc resume ")
+    expect(actual.output).not.toContain("co resume ")
+  }
+})
+
 test("manual archive prints Archived in the same gray and respects NO_COLOR", () => {
   const actual = runPTY("archive-title-manual", ["--yolo"])
   expect(actual.output).toContain("\x1b[90mArchived.\x1b[0m\r\nco resume ")

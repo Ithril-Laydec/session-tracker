@@ -1,3 +1,5 @@
+import { listClaudeRootSessions } from "./claude/catalog"
+import { defaultClaudeStorePath } from "./claude/paths"
 import { existsSync, realpathSync } from "node:fs"
 import { basename, dirname, join, resolve, relative, isAbsolute } from "node:path"
 import { createDesktopPorts } from "./desktop-runtime"
@@ -25,6 +27,8 @@ export interface ListingRow extends RootCatalogRow {
 export async function loadListing(options: {
   databasePath: string
   codexDatabasePath?: string
+  includeClaude?: boolean
+  claudeStorePath?: string
   includeCodex?: boolean
   onSourceError?: (client: Client, error: unknown) => void
   runtimeDirectory?: string
@@ -48,6 +52,10 @@ export async function loadListing(options: {
     try { catalogs.push(...source.read(source.path)); available = true }
     catch (error) { failures.push(error); options.onSourceError?.(source.client, error) }
   }
+  if (options.includeClaude !== false && (options.includeClaude || options.claudeStorePath)) {
+    try { catalogs.push(...listClaudeRootSessions(options.claudeStorePath ?? defaultClaudeStorePath())); available = true }
+    catch(error) { failures.push(error); options.onSourceError?.("claude",error) }
+  }
   if (failures.length && !available) throw failures[0]
   const rows: ListingRow[] = catalogs.map((row) => ({
     ...row, client: clientOf(row), activity: null, activityObservedAt: null, slot: null, slots: [], live: false,
@@ -68,6 +76,8 @@ export async function loadListing(options: {
       const snapshot = parseSnapshot(file.content)
       if (snapshot && clientOf(snapshot.observation) === "codex" && snapshot.codexDatabasePath
         && (!codexDatabasePath || resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath))) return []
+      if (snapshot && clientOf(snapshot.observation) === "claude" && snapshot.claudeStorePath
+        && resolve(snapshot.claudeStorePath) !== resolve(options.claudeStorePath ?? defaultClaudeStorePath())) return []
       return snapshot && sessions.has(sessionKey(snapshot.observation)) ? [snapshot] : []
     })
     if (!snapshots.length) { watch([]); return sortListing(rows) }
@@ -175,17 +185,30 @@ function physicalPath(path: string, cache: Map<string, string>): string {
 
 export const normalizeSearch = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase()
 
+/** Opt-out for automated jobs; presentation only, without mutating native sessions. */
+function ignoredDirectory(directory: string, cache: Map<string, boolean>): boolean {
+  const path = resolve(directory)
+  const known = cache.get(path)
+  if (known !== undefined) return known
+  const parent = dirname(path)
+  const ignored = existsSync(join(path, ".st-ignore")) || (parent !== path && ignoredDirectory(parent, cache))
+  cache.set(path, ignored)
+  return ignored
+}
+
 export function filterListing(rows: readonly ListingRow[], filters: ListingFilters = {}): ListingRow[] {
   const scope = filters.project ?? (filters.all ? undefined : filters.cwd)
   // Cache each distinct directory for this projection, without retaining stale symlink targets.
   const physical = new Map<string, string>()
+  const ignored = new Map<string, boolean>()
   const terms = normalizeSearch(filters.search?.trim() ?? "").split(/\s+/).filter(Boolean)
   return rows.filter((row) =>
+    (filters.restore || (!ignoredDirectory(row.directory, ignored) && !ignoredDirectory(physicalPath(row.directory, physical), ignored))) &&
     (filters.restore || clientOf(row) !== "codex" || row.empty !== true) &&
     (!scope || within(row.directory, scope) || within(physicalPath(row.directory, physical), physicalPath(scope, physical))) &&
     (!filters.restore || row.terminal === "open") &&
     (!filters.lifecycle || row.lifecycle === filters.lifecycle) &&
-    terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}\n${clientOf(row)}`).includes(term)),
+    terms.every((term) => normalizeSearch(`${row.title}\n${row.sessionID}\n${row.directory}\n${clientOf(row)}\n${row.localProvider ? "local" : ""}`).includes(term)),
   )
 }
 

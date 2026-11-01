@@ -1,3 +1,4 @@
+import { setClaudePriorities } from "./claude/store"
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { homedir } from "node:os"
@@ -11,7 +12,7 @@ import { isDirectoryPriority, normalizePriorityDirectory, projectDirectoryPriori
 
 interface IntentUpdate extends PriorityUpdate { client: Client; databasePath: string }
 interface PriorityIntent { schemaVersion: 1 | 2; updates: IntentUpdate[] }
-export interface PriorityPaths { databasePath: string; codexDatabasePath?: string; journalPath: string }
+export interface PriorityPaths { databasePath: string; codexDatabasePath?: string; claudeStorePath?: string; journalPath: string }
 type Apply = (updates: readonly IntentUpdate[]) => Promise<void>
 
 /** An explicit database override keeps fixtures and alternate catalogs isolated. */
@@ -26,7 +27,7 @@ function readIntent(path: string): PriorityIntent | undefined {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error }
   const intent = JSON.parse(text) as PriorityIntent
   if (![1, 2].includes(intent?.schemaVersion) || !Array.isArray(intent.updates) || intent.updates.some((entry) =>
-    !entry || !["opencode", "codex"].includes(entry.client) || typeof entry.databasePath !== "string" || !isAbsolute(entry.databasePath)
+    !entry || !["opencode", "codex", "claude"].includes(entry.client) || typeof entry.databasePath !== "string" || !isAbsolute(entry.databasePath)
     || typeof entry.sessionID !== "string" || !entry.sessionID || !Number.isSafeInteger(entry.priority) || entry.priority < 0
     || !Number.isSafeInteger(entry.expectedPriority) || entry.expectedPriority! < 0
     || (intent.schemaVersion === 2 && (!isDirectoryPriority(entry.directoryPriority)
@@ -62,7 +63,8 @@ const apply: Apply = async (updates) => {
   }
   for (const batch of batches.values()) {
     const { client, databasePath } = batch[0]!
-    if (client === "codex") await setCodexPriorities(databasePath, batch)
+    if (client === "claude") setClaudePriorities(databasePath,batch)
+    else if (client === "codex") await setCodexPriorities(databasePath, batch)
     else setPriorities(databasePath, batch)
   }
 }
@@ -84,7 +86,7 @@ export async function recoverPriorityIntent(journalPath: string, write: Apply = 
 /** Even during a crash/replay, readers display the complete intended order without writes. */
 export function projectPriorityIntent(rows: ListingRow[], paths: PriorityPaths): ListingRow[] {
   const updates = (readIntent(paths.journalPath)?.updates ?? [])
-    .filter((entry) => entry.databasePath === (entry.client === "codex" ? paths.codexDatabasePath : paths.databasePath))
+    .filter((entry) => entry.databasePath === (entry.client === "claude" ? paths.claudeStorePath : entry.client === "codex" ? paths.codexDatabasePath : paths.databasePath))
   const pending = new Map(updates.map((entry) => [sessionKey(entry), entry]))
   const overlaid = rows.map((row) => {
     const update = pending.get(sessionKey(row))
@@ -160,7 +162,7 @@ export async function changePriorityOrder(options: PriorityPaths & {
             planned.set(previousDirectory, values.get(previousDirectory)!)
           }
         }
-        const databasePath = client === "codex" ? options.codexDatabasePath : options.databasePath
+        const databasePath = client === "claude" ? options.claudeStorePath : client === "codex" ? options.codexDatabasePath : options.databasePath
         if (!databasePath) throw new Error("Falta la base de datos del cliente")
         updates.push({ client, databasePath, sessionID: row.sessionID, priority, expectedPriority: row.priority,
           directoryPriority: { directory, revision, value: priority }, expectedDirectoryPriority: row.directoryPriority ?? null })

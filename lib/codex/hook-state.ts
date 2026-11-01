@@ -1,3 +1,5 @@
+import { activityWithPending } from "../activity"
+import { questionStarted, questionAnswered, type PendingQuestion } from "../question-state"
 import { record, type Activity } from "../model"
 
 export interface CodexHook {
@@ -51,7 +53,7 @@ export interface HookActivity {
   activity: Activity | null
   turnID?: string
   beforeCompact?: Activity | null
-  pendingQuestions?: Array<{ id: string; async: boolean }>
+  pendingQuestions?: PendingQuestion[]
 }
 
 export function isQuestionTool(name: string | undefined): boolean {
@@ -87,16 +89,16 @@ export function reduceHookActivity(previous: HookActivity | undefined, hook: Cod
     const async = isAsyncQuestionTool(hook.tool_name)
     const id = hook.tool_use_id || `anonymous:${async ? "async" : "sync"}`
     if (event === "PreToolUse") {
-      pending = [...pending.filter((question) => question.id !== id), { id, async }]
+      pending = questionStarted(pending, { id, async })
     } else if (event === "PostToolUse" && (!async || hook.questionAccepted === false)) {
-      pending = pending.filter((question) => question.id !== id)
+      pending = questionAnswered(pending, id)
     }
   }
   // A synchronous question cannot remain outstanding after the turn ends; an
   // async selector can, even when the assistant has already sent its final text.
   if (event === "Stop") pending = pending.filter((question) => question.async)
   const state = (activity: Activity | null): HookActivity => ({ ...base,
-    activity: pending.length ? "asking" : activity,
+    activity: activityWithPending(activity, pending.length > 0),
     ...(pending.length ? { pendingQuestions: pending } : {}),
   })
   if (event === "Stop") return state("stopped")

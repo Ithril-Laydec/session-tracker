@@ -12,6 +12,7 @@ export function listCodexRecoverySessions(databasePath: string, home = codexHome
       if (entry?.state.terminal !== "open") return []
       return [{
         client: "codex" as const, sessionID: row.id, directory: row.directory, title: row.title,
+        ...(row.localProvider ? { localProvider: row.localProvider, ...(row.localModel ? { localModel: row.localModel } : {}) } : {}),
         recovery: { ...readRecoveryInfo(entry.raw.recovery, "codex"), codexHome: home, codexDatabasePath: resolve(databasePath) },
       }]
     } catch { return [] /* Invalid per-conversation state never authorizes a launch. */ }

@@ -533,6 +533,13 @@ La ruta por defecto respeta `XDG_DATA_HOME`, y en su ausencia usa
 `~/.local/share/opencode/opencode.db`. No crea una DB si no existe, no abre
 terminales ni restaura sesiones por sí mismo.
 
+
+Para ocultar sesiones de trabajos automáticos en el listado de `st`, crea un archivo
+`.st-ignore` en su directorio de ejecución o en un padre. Se aplica también a
+sesiones históricas, subcarpetas y alias mediante symlinks, incluso con `--all`.
+No modifica ni elimina sesiones; la recuperación conserva su catálogo completo.
+Eliminar el marcador vuelve a mostrarlas.
+
 ### Listado `st`
 
 El alias de Bash y `~/.local/bin/st` apuntan a `bin/st` de este plugin:
@@ -628,7 +635,13 @@ Teclas:
   que el traslado no está soportado y permite continuar en el selector.
 
 El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil
-personal o `codex-tracked resume --yolo ID`, según la conversación. Tanto `st` como
+personal o `codex-tracked resume --yolo ID`, según la conversación. Si la DB nativa
+de Codex indica el proveedor `ollama` o `lmstudio`, la columna CLIENT muestra
+`Local` y `st` reanuda con `--oss --local-provider` y el mismo `--model`. Si falta
+el modelo, rechaza la apertura para evitar cambiar de proveedor. El alias
+`loc` inicia Codex con Ollama y `qwen3-loc:14b`, acepta los demás argumentos de Codex
+y deja la conversación visible en `st` como `Local`. Codex requiere Ollama 0.13.4
+o posterior y el modelo descargado para usarlo. Tanto `st` como
 `ws-restore` reanudan Codex en modo YOLO, sin sandbox ni aprobaciones. El wrapper
 conserva `--no-daemon` y la restauración de la terminal. Los colores de organización son verde para `open`, tenue para
 `archived` y azul para `stash`. La ruta abrevia HOME como `~` y destaca el
@@ -710,3 +723,15 @@ el nombre de ese export no significa compatibilidad con el motor nuevo.
 Las lecturas nativas viven en `lib/catalog.ts`, `lib/metadata-view.ts` y
 `lib/recovery.ts`; las mutaciones del selector, en `lib/actions.ts`. Esos
 adaptadores deberán revisarse si cambia el esquema nativo.
+
+## Claude Code
+
+Claude Code dispone de adaptador por hooks, metadata local privada, comandos
+`archive`/`stash`/`keep`, listado `st`, prioridades e integración de escritorio.
+Ver [instalación, estados y límites](docs/claude.md).
+
+## Núcleo compartido y adaptadores
+
+OpenCode, Codex y Claude usan el mismo núcleo de estados, prioridades, snapshots,
+identidad de procesos y presentación. Cada adaptador conserva únicamente sus
+contratos nativos de eventos y persistencia. Ver [arquitectura y límites](docs/architecture.md).

@@ -1,3 +1,6 @@
+import { assertPriorityUpdates, priorityUpdateMatches, priorityUpdatePatch, type PriorityUpdate, type PriorityRow } from "./priority-updates"
+export type { PriorityUpdate, PriorityRow } from "./priority-updates"
+import { nextLifecycle } from "./lifecycle"
 import { Database } from "bun:sqlite"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -5,10 +8,9 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { dirname, isAbsolute, join, parse, relative } from "node:path"
 import { METADATA_KEY, readStoredState, record, type Lifecycle, type StoredTrackerState } from "./model"
 import { planPriorityMove } from "./priority-order"
-import { isDirectoryPriority, sameDirectoryPriority, type DirectoryPriority } from "./directory-priority"
+import { sameDirectoryPriority } from "./directory-priority"
 
 interface SessionRow { id: string; parent_id: string | null; directory: string; title: string; metadata: string | null; time_archived: number | null }
-const lifecycleCycle: Record<Lifecycle, Lifecycle> = { open: "archived", archived: "stashed", stashed: "open" }
 
 function transaction<T>(databasePath: string, action: (db: Database) => T): T {
   const db = new Database(databasePath, { readwrite: true, create: false, strict: true })
@@ -42,7 +44,7 @@ function save(db: Database, entry: ReturnType<typeof session>, state: StoredTrac
 export function cycleLifecycle(databasePath: string, sessionID: string): Lifecycle {
   return transaction(databasePath, (db) => {
     const entry = session(db, sessionID)
-    const lifecycle = lifecycleCycle[entry.state.lifecycle]
+    const lifecycle = nextLifecycle(entry.state.lifecycle)
     save(db, entry, { ...entry.state, lifecycle })
     return lifecycle
   })
@@ -56,34 +58,14 @@ export function setPriority(databasePath: string, sessionID: string, priority: n
   })
 }
 
-export interface PriorityRow { sessionID: string; priority: number }
-
-export interface PriorityUpdate extends PriorityRow {
-  expectedPriority?: number
-  directoryPriority?: DirectoryPriority
-  expectedDirectoryPriority?: DirectoryPriority | null
-}
-
 /** Idempotent replay of one client's part of a durable cross-client ordering intent. */
 export function setPriorities(databasePath: string, updates: readonly PriorityUpdate[]): void {
   if (!updates.length) return
-  if (new Set(updates.map((row) => row.sessionID)).size !== updates.length
-    || updates.some((row) => !Number.isSafeInteger(row.priority) || row.priority < 0
-      || (row.expectedPriority !== undefined && (!Number.isSafeInteger(row.expectedPriority) || row.expectedPriority < 0))
-      || (row.directoryPriority !== undefined && (!isDirectoryPriority(row.directoryPriority) || row.directoryPriority.value !== row.priority))
-      || (row.expectedDirectoryPriority !== undefined && row.expectedDirectoryPriority !== null && !isDirectoryPriority(row.expectedDirectoryPriority)))) {
-    throw new Error("Lista de prioridades inválida")
-  }
+  assertPriorityUpdates(updates)
   transaction(databasePath, (db) => {
     const entries = updates.map((update) => {
       const entry = session(db, update.sessionID)
-      const previous = entry.state.priority ?? 0
-      const expectedStamp = update.expectedDirectoryPriority === undefined
-        || sameDirectoryPriority(entry.state.directoryPriority, update.expectedDirectoryPriority)
-      const expected = (update.expectedPriority === undefined || previous === update.expectedPriority) && expectedStamp
-      const committed = previous === update.priority && (update.directoryPriority === undefined
-        ? expectedStamp : sameDirectoryPriority(entry.state.directoryPriority, update.directoryPriority))
-      if (!expected && !committed) {
+      if (!priorityUpdateMatches(entry.state, update)) {
         throw new Error("Las prioridades cambiaron fuera de st; no se ha sobrescrito el nuevo orden")
       }
       return { entry, update }
@@ -91,8 +73,7 @@ export function setPriorities(databasePath: string, updates: readonly PriorityUp
     for (const { entry, update } of entries) {
       if ((entry.state.priority ?? 0) !== update.priority
         || (update.directoryPriority !== undefined && !sameDirectoryPriority(entry.state.directoryPriority, update.directoryPriority))) {
-        save(db, entry, { ...entry.state, priority: update.priority,
-          ...(update.directoryPriority === undefined ? {} : { directoryPriority: update.directoryPriority }) })
+        save(db, entry, { ...entry.state, ...priorityUpdatePatch(update) })
       }
     }
   })

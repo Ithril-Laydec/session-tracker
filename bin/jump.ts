@@ -47,6 +47,7 @@ export async function runJump(args: string[], options: {
       databasePath: databasePath ?? defaultDatabasePath(env), runtimeDirectory,
       priorityJournal: priorityJournalPath(databasePath, env),
       ...(includeCodex ? { includeCodex: true, codexDatabasePath } : {}),
+      includeClaude: !databasePath,
     })
     if (!candidate) return 3
     write(`${JSON.stringify(candidate)}\n`)

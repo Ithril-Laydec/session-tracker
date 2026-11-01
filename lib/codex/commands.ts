@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process"
+import { exitIntentPatch, isExitIntent, type ExitIntent, type TerminalPatch } from "../lifecycle"
+import { requestBoundExit } from "../process-binding"
 import { unlink } from "node:fs/promises"
 import { isDeepStrictEqual } from "node:util"
 import type { RootCatalogRow } from "../catalog"
 import { notifyCatalogChange } from "../catalog-events"
 import { withFileLock } from "../file-lock"
-import type { StoredTrackerState, TrackerState } from "../model"
+import type { StoredTrackerState } from "../model"
 import { getCodexRootSession } from "./catalog"
 import { codexHome, defaultCodexDatabasePath } from "./paths"
 import { updateCodexState } from "./store"
@@ -12,33 +13,12 @@ import { codexThreadColor } from "./thread-color"
 import { bindingAlive, ensureRuntime, findCodexBinding, readRuntime, runtimeDirectory, runtimePaths,
   writeRuntime, type CodexBinding } from "./runtime"
 
-/** pidfd pins the inspected process, so PID reuse cannot close an unrelated terminal. */
-export async function requestExit(binding: CodexBinding): Promise<void> {
-  const script = `import os, signal, sys
-pid, expected_ticks, expected_boot = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-fd = os.pidfd_open(pid)
-try:
-    with open('/proc/sys/kernel/random/boot_id') as f: boot = f.read().strip()
-    with open('/proc/%d/stat' % pid) as f: raw = f.read()
-    ticks = raw[raw.rfind(')')+1:].split()[19]
-    if boot != expected_boot or ticks != expected_ticks: raise RuntimeError('Codex process changed')
-    signal.pidfd_send_signal(fd, signal.SIGTERM)
-finally:
-    os.close(fd)
-`
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn("python3", ["-c", script, String(binding.process.pid), binding.process.startTicks, binding.process.bootID], {
-      stdio: ["ignore", "ignore", "pipe"],
-    })
-    // Do not leak shell/transcript output into a command error.
-    child.stderr?.resume()
-    child.once("error", reject)
-    child.once("exit", (code) => code === 0 ? resolve() : reject(new Error("Estado guardado, pero no se pudo cerrar Codex; puedes salir con /exit")))
-  })
+export function requestExit(binding: CodexBinding): Promise<void> {
+  return requestBoundExit(binding, "Codex")
 }
 
-export type CodexExitIntent = "archived" | "stashed" | "keep"
-type CodexExitPatch = Pick<TrackerState, "terminal"> & Partial<Pick<TrackerState, "lifecycle">>
+export type CodexExitIntent = ExitIntent
+type CodexExitPatch = TerminalPatch
 
 export interface CodexCommandPorts {
   binding(): Promise<CodexBinding | undefined>
@@ -60,7 +40,7 @@ export async function closeCodexConversation(intent: CodexExitIntent, options: {
   env?: NodeJS.ProcessEnv
   ports?: CodexCommandPorts
 } = {}): Promise<void> {
-  if (!["archived", "stashed", "keep"].includes(intent)) throw new Error("Intención de salida no válida")
+  if (!isExitIntent(intent)) throw new Error("Intención de salida no válida")
   const env = options.env ?? process.env
   const id = env.CODEX_THREAD_ID
   if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error("Ejecuta este comando dentro de Codex con !archive, !stash o !keep")
@@ -79,9 +59,7 @@ export async function closeCodexConversation(intent: CodexExitIntent, options: {
       throw new Error("La conversación de esta terminal ha cambiado")
     }
     if (!await ports.alive(binding)) throw new Error("El proceso de Codex ya terminó")
-    await ports.save(database, codexHome(env), id, intent === "keep"
-      ? { terminal: "open" }
-      : { lifecycle: intent, terminal: "closed" })
+    await ports.save(database, codexHome(env), id, exitIntentPatch(intent))
     // Late hooks and the wrapper must retain this committed exit intent.
     await writeRuntime(paths.state, {
       schemaVersion: 1, sessionID: id, binding, activity: "stopped", opened: true,

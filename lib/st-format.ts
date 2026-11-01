@@ -1,5 +1,7 @@
 import { clientOf, sessionKey } from "./client"
 import { codexThreadColor } from "./codex/thread-color"
+import { claudeThreadColor } from "./claude/thread-color"
+import { clientAppearance } from "./client-colors"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -78,7 +80,8 @@ const activityIcons = { working: "▶", stopped: "■", asking: "?" } as const
 const terminalIcons = { open: "●", closed: "" } as const
 
 function sessionTitleColor(row: ListingRow): string {
-  const color = clientOf(row) === "codex" ? codexThreadColor(row.sessionID) : undefined
+  const color = clientOf(row) === "codex" ? codexThreadColor(row.sessionID)
+    : clientOf(row) === "claude" ? claudeThreadColor(row.sessionID) : undefined
   return color ? (row.lifecycle === "archived" ? `2;${color}` : color) : row.lifecycle === "archived" ? "2" : "37"
 }
 
@@ -140,14 +143,37 @@ export function formatListing(rows: readonly ListingRow[], options: FormatListin
       return background + text.replaceAll("\x1b[0m", "\x1b[0m" + background)
         + " ".repeat(Math.max(0, width - Bun.stringWidth(text))) + "\x1b[0m"
     }
-    const values = [activity, terminal, state, ...(options.priorityMode ? [String(row.priority)] : []), time, row.title || "(untitled)", compactPath(row.directory), clientOf(row) === "codex" ? "Codex" : "OpenCode"]
-    const colors = [activityColor, "38;2;135;206;250", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor, "2"]
+    const values = [activity, terminal, state, ...(options.priorityMode ? [String(row.priority)] : []), time, row.title || "(untitled)", compactPath(row.directory), clientAppearance(row).label]
+    const colors = [activityColor, "38;2;135;206;250", stateColor, ...(options.priorityMode ? ["36"] : []), "36", titleColor, projectColor, clientAppearance(row).color]
     const cells = values.flatMap((value, cell) => widths[cell]! > 0 ? [paint(cell < 3 ? centered(value, widths[cell]!)
       : fit(value, widths[cell]!, true, cell >= values.length - 3 && cell < values.length - 1 ? "..." : "…"), colors[cell]!)] : [])
     body.push(decorate(lead + cells.join(" ")))
   }
   const empty = options.emptyMessage ?? ["No sessions match this view.", options.interactive ? "a: show all projects" : "Use --all for all projects."]
   return [...(options.showHeader === false ? [] : [header]), ...(body.length ? body : empty.map((text) => fit(text, width, false)))].join("\n")
+}
+
+/** Fit plain labels first, then color visible spans so clipping and selection keep their width. */
+function clientCell(rows: readonly ListingRow[], width: number, paint: (text: string, color: string) => string): string {
+  const clients = [...new Map(rows.map((row) => {
+    const appearance = clientAppearance(row)
+    return [appearance.label, appearance] as const
+  })).values()].sort((left, right) => left.label.localeCompare(right.label))
+  const text = fit(clients.map((client) => client.label).join("+"), width)
+  let offset = 0
+  let rendered = ""
+  for (let index = 0; index < clients.length; index++) {
+    const client = clients[index]!
+    const label = text.slice(offset, offset + client.label.length)
+    if (label) rendered += paint(label, client.color)
+    offset += client.label.length
+    if (index < clients.length - 1) {
+      const separator = text.slice(offset, offset + 1)
+      if (separator) rendered += paint(separator, "2")
+      offset++
+    }
+  }
+  return rendered + text.slice(offset)
 }
 
 /** A directory has one priority even when several clients have conversations there. */
@@ -168,19 +194,19 @@ export function formatPriorityDirectories(rows: readonly PriorityDirectory[], op
     widths = [priority, flexible - directory, directory, client]
   }
   const paint = (text: string, code: string) => options.color ? `\x1b[${code}m${text}\x1b[0m` : text
-  const cells = (values: readonly string[], colors?: readonly string[]) => values.flatMap((value, index) => widths[index]! > 0
-    ? [paint(fit(value, widths[index]!, true, index === 1 || index === 2 ? "..." : "…"), colors?.[index] ?? "1")]
+  const cells = (values: readonly string[], colors?: readonly string[], paintedClient?: string) => values.flatMap((value, index) => widths[index]! > 0
+    ? [index === 3 && paintedClient !== undefined ? paintedClient : paint(fit(value, widths[index]!, true, index === 1 || index === 2 ? "..." : "…"), colors?.[index] ?? "1")]
     : []).join(" ")
   const header = " ".repeat(prefixWidth) + cells(["PRIO", "TITLE", "PROJECT", "CLIENT"])
   const start = options.offset ?? 0
   const body = rows.slice(start, options.limit === undefined ? undefined : start + options.limit).map((row) => {
     const selected = row.directory === options.selectedID
     const lead = options.interactive ? (selected ? "> " : "  ").slice(0, prefixWidth) : ""
-    const clients = [...new Set(row.sessions.map((session) => clientOf(session)))].sort().map((client) => client === "codex" ? "Codex" : "OpenCode").join("+")
+    const clients = [...new Set(row.sessions.map((session) => clientAppearance(session).label))].sort().join("+")
     const title = row.sessions.length === 1 ? row.sessions[0]!.title || "(untitled)" : `${row.sessions.length} conversations`
     const projectColor = options.cwd && row.directory === resolve(options.cwd) ? "1;36" : "2"
     const titleColor = row.sessions.length === 1 ? sessionTitleColor(row.sessions[0]!) : "37"
-    const text = lead + cells([String(row.priority), title, compactPath(row.directory), clients], ["36", titleColor, projectColor, "2"])
+    const text = lead + cells([String(row.priority), title, compactPath(row.directory), clients], ["36", titleColor, projectColor, "2"], clientCell(row.sessions, widths[3]!, paint))
     if (!selected || !options.color) return text
     const background = "\x1b[48;5;234m"
     return background + text.replaceAll("\x1b[0m", "\x1b[0m" + background)

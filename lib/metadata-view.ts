@@ -1,3 +1,5 @@
+import { listClaudeEntries } from "./claude/store"
+import { defaultClaudeStorePath } from "./claude/paths"
 import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { clientOf, sessionKey } from "./client"
@@ -7,6 +9,7 @@ import { parseSnapshot, type SnapshotFile } from "./desktop"
 import { readStoredState, record, type StoredTrackerState } from "./model"
 
 interface StoredStateSources {
+  claudeStorePath?: string
   codexDatabasePath?: string
   readCodexState?: typeof readCodexState
 }
@@ -39,13 +42,15 @@ export function applyStoredStates(databasePath: string, files: readonly Snapshot
       const client = clientOf(snapshot.observation)
       // This reader represents one configured home. Never join a different native catalog by ID.
       if (client === "codex" && snapshot.codexDatabasePath && codexDatabasePath && resolve(snapshot.codexDatabasePath) !== resolve(codexDatabasePath)) return []
+      if (client === "claude" && snapshot.claudeStorePath && resolve(snapshot.claudeStorePath) !== resolve(sources.claudeStorePath ?? defaultClaudeStorePath())) return []
       const key = sessionKey(snapshot.observation)
       if (!states.has(key)) {
         let state: StoredTrackerState | undefined
-        let failure = client === "opencode" ? opencodeFailure : codexFailure
+        let failure = client === "opencode" ? opencodeFailure : client === "codex" ? codexFailure : undefined
         if (!failure) {
           try {
-            if (client === "codex") state = (sources.readCodexState ?? readCodexState)(codexDatabasePath!, snapshot.observation.sessionID)
+            if (client === "claude") { const entry=listClaudeEntries(sources.claudeStorePath ?? defaultClaudeStorePath()).find(row=>row.sessionID===snapshot.observation.sessionID); if(entry?.terminal)state={...entry,schemaVersion:1,terminal:entry.terminal} }
+            else if (client === "codex") state = (sources.readCodexState ?? readCodexState)(codexDatabasePath!, snapshot.observation.sessionID)
             else {
               const row = select!.get(snapshot.observation.sessionID) as {
                 id: string; directory: string; title: string; metadata: string | null

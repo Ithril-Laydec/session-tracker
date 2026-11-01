@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { mkdir, mkdtemp, readFile, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { filterListing, loadListing, sortListing, type ListingRow } from "./listing"
@@ -9,6 +9,24 @@ import type { DesktopPorts, DesktopSnapshot } from "./desktop"
 
 const temporary: string[] = []
 afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
+
+test("directory opt-out hides automation history including missing descendants and symlink aliases, without losing recovery", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tracker-ignore-")); temporary.push(root)
+  const automation = join(root, "automation")
+  await mkdir(automation)
+  await writeFile(join(automation, ".st-ignore"), "")
+  await symlink(automation, join(root, "alias"))
+  const template = (await loadListing({ databasePath: await fixture() }))[0]!
+  const rows: ListingRow[] = [
+    { ...template, sessionID: "automation", client: "codex", directory: join(automation, "old", "batch") },
+    { ...template, sessionID: "alias", directory: join(root, "alias", "old") },
+    { ...template, sessionID: "normal", directory: join(root, "automation-other") },
+  ]
+  expect(filterListing(rows, { all: true }).map(row => row.sessionID)).toEqual(["normal"])
+  expect(filterListing(rows, { restore: true })).toHaveLength(3)
+  await rm(join(automation, ".st-ignore"))
+  expect(filterListing(rows, { all: true })).toHaveLength(3)
+})
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "tracker-v2-listing-")); temporary.push(directory)

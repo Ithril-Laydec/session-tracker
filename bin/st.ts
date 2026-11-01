@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { defaultClaudeStorePath } from "../lib/claude/paths"
+import { cycleClaudeLifecycle } from "../lib/claude/store"
 import { writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { emitKeypressEvents, type Key } from "node:readline"
@@ -16,9 +18,10 @@ import { defaultCodexDatabasePath } from "../lib/codex/paths"
 import { cycleCodexLifecycle } from "../lib/codex/store"
 import { readCodexEmptySessionIDs } from "../lib/codex/visibility"
 import { changePriorityOrder, priorityJournalPath, projectPriorityIntent, recoverPriorityIntent } from "../lib/priorities"
-import { assertCodexResumeDatabase, resumeCommand } from "../lib/resume"
+import { assertClaudeResumeStore, assertCodexResumeDatabase, resumeCommand } from "../lib/resume"
+import { getCodexRootSession } from "../lib/codex/catalog"
 
-const help = `st — conversaciones de OpenCode y Codex (session-tracker)
+const help = `st — conversaciones de OpenCode, Codex y Claude (session-tracker)
 
 Uso:
   st                         Selector del directorio actual y descendientes
@@ -36,6 +39,7 @@ Opciones:
   --restore      Intención de recuperación, aunque el proceso haya terminado
   --db RUTA      Base OpenCode alternativa (sólo OpenCode salvo --codex-db)
   --codex-db RUTA  Consulta una base Codex alternativa; combina ambos clientes
+  --claude-store RUTA  Consulta metadata Claude alternativa; combina los clientes
   --runtime-dir RUTA  Directorio de snapshots alternativo
   -h, --help
 
@@ -63,6 +67,8 @@ export interface Options {
   json: boolean
   databasePath: string
   codexDatabasePath?: string
+  claudeStorePath?: string
+  includeClaude?: boolean
   includeCodex: boolean
   codexError?: string
   priorityJournal: string
@@ -74,7 +80,8 @@ export function parseOptions(args: string[], cwd: string, env = process.env): Op
   const options: Options = {
     all: false, restore: false, list: false, json: false,
     databasePath: defaultDatabasePath(env),
-    includeCodex: true,
+    includeCodex: true, includeClaude: !args.includes("--db") || args.includes("--claude-store"),
+    claudeStorePath: defaultClaudeStorePath(env),
     priorityJournal: priorityJournalPath(undefined, env),
     runtimeDirectory: env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "opencode-session-tracker-v2") : undefined,
   }
@@ -85,12 +92,13 @@ export function parseOptions(args: string[], cwd: string, env = process.env): Op
     else if (argument === "--restore") options.restore = true
     else if (argument === "--list" || argument === "-l") options.list = true
     else if (argument === "--json") options.json = true
-    else if (["--project", "-p", "--db", "--codex-db", "--runtime-dir", "--launch-file"].includes(argument)) {
+    else if (["--project", "-p", "--db", "--codex-db", "--claude-store", "--runtime-dir", "--launch-file"].includes(argument)) {
       const value = args[++i]
       if (!value || value.startsWith("--")) throw new Error(`Falta una ruta después de ${argument}`)
       const path = resolve(cwd, value)
       if (argument === "--project" || argument === "-p") { options.project = path; options.all = false }
       else if (argument === "--db") options.databasePath = path
+      else if (argument === "--claude-store") options.claudeStorePath = path
       else if (argument === "--codex-db") options.codexDatabasePath = path
       else if (argument === "--runtime-dir") options.runtimeDirectory = path
       else options.launchFile = path
@@ -182,7 +190,7 @@ export async function main(args: string[]): Promise<void> {
   const cwd = process.cwd()
   const options = parseOptions(args, cwd)
   const ports = options.runtimeDirectory ? createDesktopPorts(options.runtimeDirectory) : undefined
-  const priorityPaths = { databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, journalPath: options.priorityJournal }
+  const priorityPaths = { databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath, claudeStorePath: options.claudeStorePath, journalPath: options.priorityJournal }
   let sourceErrors = new Map<string, string>()
   const describeErrors = (errors: ReadonlyMap<string, string>) => [...errors].map(([client, error]) => `${client}: ${error}`).join(" · ")
   const loadRaw = async (strict = false) => {
@@ -192,7 +200,7 @@ export async function main(args: string[]): Promise<void> {
     if (options.codexError) errors.set("codex", options.codexError)
     try {
       const rows = await loadListing({ databasePath: options.databasePath, codexDatabasePath: options.codexDatabasePath,
-        includeCodex: options.includeCodex, runtimeDirectory: options.runtimeDirectory, ports,
+        includeCodex: options.includeCodex, includeClaude: options.includeClaude, claudeStorePath: options.claudeStorePath, runtimeDirectory: options.runtimeDirectory, ports,
         onSourceError: (client, error) => { errors.set(client, error instanceof Error ? error.message : String(error)) } })
       if (strict && errors.size) throw new Error(`No se pueden cambiar prioridades con un catálogo incompleto: ${describeErrors(errors)}`)
       return rows
@@ -206,7 +214,7 @@ export async function main(args: string[]): Promise<void> {
     const empty = readCodexEmptySessionIDs(options.codexDatabasePath)
     return rows.map((row) => clientOf(row) === "codex" && empty.has(row.sessionID) ? { ...row, empty: true } : row)
   }
-  const activity = createActivityReader(options.databasePath, options.codexDatabasePath)
+  const activity = createActivityReader(options.databasePath, options.codexDatabasePath, options.claudeStorePath)
   if (options.list || options.json || !process.stdin.isTTY || !process.stdout.isTTY) {
     const interrupts = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal, index) => {
       const cancel = () => { activity.close(); process.exit([130, 143, 129][index]!) }
@@ -236,7 +244,8 @@ export async function main(args: string[]): Promise<void> {
     loadActivity: (ids) => activity.read(ids),
     cycleLifecycle: (key) => mutate(async () => {
       const reference = sessionRef(key)
-      if (clientOf(reference) === "codex") await cycleCodexLifecycle(options.codexDatabasePath!, reference.sessionID)
+      if (clientOf(reference) === "claude") cycleClaudeLifecycle(options.claudeStorePath!, reference.sessionID)
+      else if (clientOf(reference) === "codex") await cycleCodexLifecycle(options.codexDatabasePath!, reference.sessionID)
       else cycleLifecycle(options.databasePath, reference.sessionID)
     }),
     async adjustPriority(directory, direction, rows) {
@@ -258,7 +267,13 @@ export async function main(args: string[]): Promise<void> {
     },
   }).finally(() => activity.close())
   if (!selected) return
-  if (clientOf(selected) === "codex") assertCodexResumeDatabase(options.codexDatabasePath!)
+  const native = clientOf(selected) === "codex" ? getCodexRootSession(options.codexDatabasePath!, selected.sessionID) : undefined
+  if (clientOf(selected) === "codex") {
+    assertCodexResumeDatabase(options.codexDatabasePath!)
+    if (!native) throw new Error("La conversación Codex ya no existe")
+  }
+  if (clientOf(selected) === "claude") assertClaudeResumeStore(options.claudeStorePath!)
+  const command = resumeCommand({ ...selected, localProvider: native?.localProvider, localModel: native?.localModel })
   if (selected.moveDirectory) {
     if (clientOf(selected) !== "opencode") throw new Error("Codex no permite trasladar una conversación desde st")
     const current = (await load()).find((row) => sessionKey(row) === sessionKey(selected))
@@ -270,11 +285,11 @@ export async function main(args: string[]): Promise<void> {
   }
   if (options.launchFile) {
     if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || selected.directory.includes("\0")) throw new Error("Datos de sesión no válidos")
-    await writeFile(options.launchFile, `${selected.sessionID}\0${selected.directory}\0${clientOf(selected)}\0`, { mode: 0o600 })
+    await writeFile(options.launchFile, `${selected.sessionID}\0${selected.directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0`, { mode: 0o600 })
   } else {
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
-    const command = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${resumeCommand(selected).map(quote).join(" ")}`
-    process.stdout.write(`cd -- ${quote(selected.directory)} && ${command}\n`)
+    const invocation = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${command.map(quote).join(" ")}`
+    process.stdout.write(`cd -- ${quote(selected.directory)} && ${invocation}\n`)
   }
 }
 

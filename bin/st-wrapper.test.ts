@@ -158,6 +158,33 @@ describe("st shell handoff", () => {
     expect(output.leftovers).toEqual([])
   })
 
+  test("local Codex handoff retains its provider and model", async () => {
+    const f = await fixture()
+    const id = "019f0000-1111-7222-8333-123456789abc"
+    const output = await f.result(f.spawn(`${id}\0${f.project}\0codex\0ollama\0qwen3:14b\0`, [], {
+      SESSION_TRACKER_CODEX_LAUNCHER: f.launcher,
+    }))
+    expect(output.exitCode).toBe(0)
+    expect(output.launch.slice(0, 4)).toEqual([f.project, "gentle-ai", "/old/profile", "--no-daemon"])
+    expect(output.launch).toContain("--disable")
+    expect(output.launch).toContain("remote_plugin")
+    expect(output.launch).toContain("mcp_servers.thunderbird={command=\"/bin/true\",enabled=false}")
+    expect(output.launch).toContain("model_reasoning_effort=\"none\"")
+    expect(output.launch).toContain("model_context_window=16384")
+    expect(output.launch).toContain("model_instructions_file=\"/home/ithril/.dotfiles/ai/local-codex/instructions.md\"")
+    expect(output.launch.slice(-4)).toEqual(["--model", "qwen3:14b", "resume", id])
+    expect(output.leftovers).toEqual([])
+  })
+
+  test("local Codex handoff without a model cannot launch", async () => {
+    const f = await fixture()
+    const output = await f.result(f.spawn(`ses_local\0${f.project}\0codex\0ollama\0\0`, [], {
+      SESSION_TRACKER_CODEX_LAUNCHER: f.launcher,
+    }))
+    expect(output.exitCode).toBe(1)
+    expect(output.launch).toEqual([])
+  })
+
   test("qualified OpenCode handoff retains the original personal launcher behavior", async () => {
     const f = await fixture()
     const output = await f.result(f.spawn(`ses_123\0${f.project}\0opencode\0`))

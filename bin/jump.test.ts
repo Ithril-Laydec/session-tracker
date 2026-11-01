@@ -13,7 +13,7 @@ test("jump CLI emits one JSON target and resolves native paths", async () => {
   expect(JSON.parse(output)).toEqual(candidate)
   expect(received).toEqual({
     databasePath: "/data/opencode/opencode.db", runtimeDirectory: "/runtime/opencode-session-tracker-v2",
-    includeCodex: true, codexDatabasePath: "/codex-home/state_5.sqlite",
+    includeClaude: true, includeCodex: true, codexDatabasePath: "/codex-home/state_5.sqlite",
     priorityJournal: "/state/session-tracker/priority-intent.json",
   })
 })
@@ -23,7 +23,7 @@ test("jump CLI preserves the selected client's identity and explicit native cata
   const candidate = { client: "codex" as const, sessionID: "thread-one", workspace: 13, monitor: "DP-1", x11_window: 100 }
   const status = await runJump(["--database", "/oc.db", "--codex-db", "/cx.db", "--runtime-dir", "/runtime"], {
     env: {}, select: async (options) => {
-      expect(options).toEqual({ databasePath: "/oc.db", codexDatabasePath: "/cx.db", includeCodex: true, runtimeDirectory: "/runtime", priorityJournal: "/.session-tracker-priority-intent.json" })
+      expect(options).toEqual({ databasePath: "/oc.db", codexDatabasePath: "/cx.db", includeClaude: false, includeCodex: true, runtimeDirectory: "/runtime", priorityJournal: "/.session-tracker-priority-intent.json" })
       return candidate
     }, write(text) { output += text },
   })

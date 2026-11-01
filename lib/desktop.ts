@@ -4,11 +4,8 @@ import { assertWorkspaceReady, slotCapacity, workspaceSlot } from "./workspace-l
 
 export type Activity = "working" | "stopped" | "asking"
 
-export interface ProcessIdentity {
-  pid: number
-  startTicks: string
-  bootID: string
-}
+export type { ProcessIdentity } from "./process-binding"
+import type { ProcessIdentity } from "./process-binding"
 
 export interface DesktopSnapshot {
   schemaVersion: 1
@@ -16,6 +13,8 @@ export interface DesktopSnapshot {
   process: ProcessIdentity
   kitty: ProcessIdentity | null
   profile?: "personal" | "gentle-ai"
+  claudeHome?: string
+  claudeStorePath?: string
   codexHome?: string
   codexDatabasePath?: string
   observation: {
@@ -61,12 +60,14 @@ function identity(value: unknown): value is ProcessIdentity {
 export function parseSnapshot(value: unknown): DesktopSnapshot | undefined {
   if (!object(value) || value.schemaVersion !== 1 || typeof value.instanceID !== "string" ||
     !(value.profile === undefined || value.profile === "personal" || value.profile === "gentle-ai") ||
+    !(value.claudeHome === undefined || (typeof value.claudeHome === "string" && isAbsolute(value.claudeHome))) ||
+    !(value.claudeStorePath === undefined || (typeof value.claudeStorePath === "string" && isAbsolute(value.claudeStorePath))) ||
     !(value.codexHome === undefined || (typeof value.codexHome === "string" && isAbsolute(value.codexHome))) ||
     !(value.codexDatabasePath === undefined || (typeof value.codexDatabasePath === "string" && isAbsolute(value.codexDatabasePath))) ||
     !identity(value.process) || !(value.kitty === null || identity(value.kitty)) || !object(value.observation)) return
   const observation = value.observation
   if (typeof observation.sessionID !== "string" || observation.sessionID.length === 0 ||
-    !(observation.client === undefined || observation.client === "opencode" || observation.client === "codex") ||
+    !(observation.client === undefined || observation.client === "opencode" || observation.client === "codex" || observation.client === "claude") ||
     typeof observation.directory !== "string" || typeof observation.title !== "string" ||
     !(typeof observation.lifecycle === "string" && ["open", "archived", "stashed"].includes(observation.lifecycle)) ||
     !(typeof observation.terminal === "string" && ["open", "closed"].includes(observation.terminal)) ||

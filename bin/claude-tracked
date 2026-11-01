@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_PATH="$(realpath -- "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="${SCRIPT_PATH%/*}"
+export PATH="$SCRIPT_DIR:$HOME/.local/bin:$PATH"
+CLAUDE_BIN="${SESSION_TRACKER_CLAUDE_BIN:-$(command -v claude || true)}"
+if [[ -z "$CLAUDE_BIN" ]]; then printf 'claude-tracked: Claude Code no está instalado\n' >&2; exit 1; fi
+exec "$CLAUDE_BIN" "$@"

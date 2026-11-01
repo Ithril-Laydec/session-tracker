@@ -1,14 +1,18 @@
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
+import { writeRuntimeJSON } from "./runtime"
+import { mkdir, readFile, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { Observation } from "./model"
 
-export interface ProcessIdentity { pid: number; startTicks: string; bootID: string }
+import { parseProcStat, type ProcessIdentity } from "./process-binding"
+export { parseProcStat, type ProcessIdentity } from "./process-binding"
 export interface Snapshot {
   schemaVersion: 1
   instanceID: string
   process: ProcessIdentity
   kitty: ProcessIdentity | null
   profile?: "personal" | "gentle-ai"
+  claudeHome?: string
+  claudeStorePath?: string
   codexHome?: string
   codexDatabasePath?: string
   observation: Observation
@@ -17,14 +21,6 @@ export interface SnapshotPublisher {
   publish(observation: Observation): Promise<void>
   clear(): Promise<void>
   remove(): Promise<void>
-}
-export function parseProcStat(text: string): { parentPID: number; startTicks: string; name: string } {
-  const end = text.lastIndexOf(")")
-  const fields = text.slice(end + 1).trim().split(/\s+/)
-  if (end < 0 || !/^\d+$/.test(fields[19] ?? "") || !/^\d+$/.test(fields[1] ?? "")) {
-    throw new Error("Invalid process stat")
-  }
-  return { parentPID: Number(fields[1]), startTicks: fields[19], name: text.slice(text.indexOf("(") + 1, end) }
 }
 async function identity(pid: number, bootID: string): Promise<ProcessIdentity> {
   const stat = parseProcStat(await readFile(`/proc/${pid}/stat`, "utf8"))
@@ -50,6 +46,8 @@ export function createSnapshotPublisher(options: {
   instanceID?: string
   identities?: () => Promise<{ process: ProcessIdentity; kitty: ProcessIdentity | null }>
   profile?: "personal" | "gentle-ai"
+  claudeHome?: string
+  claudeStorePath?: string
   codexHome?: string
   codexDatabasePath?: string
 } = {}): SnapshotPublisher {
@@ -93,12 +91,13 @@ export function createSnapshotPublisher(options: {
         }
         binding ??= await identities()
         const snapshot: Snapshot = { schemaVersion: 1, instanceID, ...binding, profile, observation: captured,
+          ...(options.claudeHome ? { claudeHome: options.claudeHome } : {}),
+          ...(options.claudeStorePath ? { claudeStorePath: options.claudeStorePath } : {}),
           ...(options.codexHome ? { codexHome: options.codexHome } : {}),
           ...(options.codexDatabasePath ? { codexDatabasePath: options.codexDatabasePath } : {}),
         }
         await mkdir(directory, { recursive: true, mode: 0o700 })
-        await writeFile(temporary, JSON.stringify(snapshot) + "\n", { mode: 0o600 })
-        await rename(temporary, path)
+        await writeRuntimeJSON(path, snapshot, temporary)
         publishedState = state
       })
       return pending

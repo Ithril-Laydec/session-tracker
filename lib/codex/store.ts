@@ -1,3 +1,5 @@
+import { assertPriorityUpdates, priorityUpdateMatches, priorityUpdatePatch, type PriorityUpdate } from "../priority-updates"
+import { nextLifecycle } from "../lifecycle"
 import { Database } from "bun:sqlite"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -7,7 +9,6 @@ import { withFileLock } from "../file-lock"
 import { METADATA_KEY, readStoredState, record, type Lifecycle, type StoredTrackerState } from "../model"
 import { codexHome as defaultHome, defaultCodexDatabasePath } from "./paths"
 import { openCodexRpc, type CodexRpc, type CodexRpcOptions } from "./rpc"
-import { isDirectoryPriority, sameDirectoryPriority, type DirectoryPriority } from "../directory-priority"
 
 export const CODEX_ATTACHMENT_TYPE = METADATA_KEY
 interface Attachment { id: string; identityKey: string; payload: unknown }
@@ -15,11 +16,12 @@ interface Journal { journalVersion: 1; sessionID: string; revision: number; stat
 export interface CodexRecord {
   id: string; directory: string; title: string; archived: boolean
   updatedAt: number; lastActivityAt: number | null; attachments: Attachment[]
+  localProvider?: "ollama" | "lmstudio"; localModel?: string
 }
 interface NativeRow {
   id: string; cwd: string; title: string; source: string; archived: number
   updated_at: number; updated_at_ms?: number | null; recency_at?: number | null
-  recency_at_ms?: number | null; name?: string | null; is_child: number
+  recency_at_ms?: number | null; name?: string | null; model_provider?: string | null; model?: string | null; is_child: number
 }
 
 function columns(db: Database, table: "threads" | "thread_attachments" | "thread_spawn_edges"): Set<string> {
@@ -48,7 +50,7 @@ export function readCodexRecords(databasePath: string, sessionID?: string): Code
     }
     const edgeColumns = columns(db, "thread_spawn_edges")
     const hasEdges = edgeColumns.has("child_thread_id")
-    const optional = ["name", "updated_at_ms", "recency_at", "recency_at_ms"].filter((key) => threadColumns.has(key))
+    const optional = ["name", "updated_at_ms", "recency_at", "recency_at_ms", "model_provider", "model"].filter((key) => threadColumns.has(key))
     const query = `SELECT id,cwd,title,source,archived,updated_at${optional.map((key) => `,${key}`).join("")},
       ${hasEdges ? "EXISTS(SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id=threads.id)" : "0"} AS is_child
       FROM threads ${sessionID === undefined ? "" : "WHERE id=?"} ORDER BY id`
@@ -77,6 +79,10 @@ export function readCodexRecords(databasePath: string, sessionID?: string): Code
         archived: row.archived === 1, updatedAt,
         lastActivityAt: milliseconds(row.recency_at_ms) ?? milliseconds(row.recency_at, 1000) ?? (updatedAt || null),
         attachments: attachments.get(row.id) ?? [],
+        ...(row.model_provider === "ollama" || row.model_provider === "lmstudio" ? {
+          localProvider: row.model_provider,
+          ...(row.model?.trim() ? { localModel: row.model.trim() } : {}),
+        } : {}),
       }
     })
   } finally { db.close() }
@@ -195,33 +201,20 @@ export async function updateCodexState(options: UpdateCodexStateOptions): Promis
   }, 2)
 }
 
-const lifecycleCycle: Record<Lifecycle, Lifecycle> = { open: "archived", archived: "stashed", stashed: "open" }
 export async function cycleCodexLifecycle(databasePath: string, sessionID: string): Promise<Lifecycle> {
-  return (await updateCodexState({ databasePath, sessionID, update: (state) => ({ lifecycle: lifecycleCycle[state.lifecycle] }) })).lifecycle
+  return (await updateCodexState({ databasePath, sessionID, update: (state) => ({ lifecycle: nextLifecycle(state.lifecycle) }) })).lifecycle
 }
 export async function setCodexPriority(databasePath: string, sessionID: string, priority: number): Promise<void> {
   if (!Number.isSafeInteger(priority) || priority < 0) throw new Error("Prioridad inválida")
   await updateCodexState({ databasePath, sessionID, update: () => ({ priority }) })
 }
 
-export interface CodexPriorityUpdate {
-  sessionID: string
-  priority: number
-  expectedPriority?: number
-  directoryPriority?: DirectoryPriority
-  expectedDirectoryPriority?: DirectoryPriority | null
-}
+export type CodexPriorityUpdate = PriorityUpdate
 /** The caller journals cross-client ordering; replay accepts both the expected and committed value. */
 export async function setCodexPriorities(databasePath: string, updates: readonly CodexPriorityUpdate[], options: {
   codexHome?: string; openRpc?: (options: CodexRpcOptions) => Promise<CodexRpc>
 } = {}): Promise<void> {
-  if (new Set(updates.map((item) => item.sessionID)).size !== updates.length
-    || updates.some((item) => !Number.isSafeInteger(item.priority) || item.priority < 0
-      || (item.expectedPriority !== undefined && (!Number.isSafeInteger(item.expectedPriority) || item.expectedPriority < 0))
-      || (item.directoryPriority !== undefined && (!isDirectoryPriority(item.directoryPriority) || item.directoryPriority.value !== item.priority))
-      || (item.expectedDirectoryPriority !== undefined && item.expectedDirectoryPriority !== null && !isDirectoryPriority(item.expectedDirectoryPriority)))) {
-    throw new Error("Prioridades Codex inválidas")
-  }
+  assertPriorityUpdates(updates, "Prioridades Codex inválidas")
   if (!updates.length) return
   const ids = updates.map((item) => item.sessionID).sort()
   async function locked(index: number): Promise<void> {
@@ -229,19 +222,11 @@ export async function setCodexPriorities(databasePath: string, updates: readonly
     for (const update of updates) {
       const row = rootRecord(databasePath, update.sessionID)
       const state = decodeCodexJournal(row.id, row.attachments)?.state
-      const current = state?.priority ?? 0
-      const expectedStamp = update.expectedDirectoryPriority === undefined
-        || sameDirectoryPriority(state?.directoryPriority, update.expectedDirectoryPriority)
-      const expected = (update.expectedPriority === undefined || current === update.expectedPriority) && expectedStamp
-      const committed = current === update.priority && (update.directoryPriority === undefined
-        ? expectedStamp : sameDirectoryPriority(state?.directoryPriority, update.directoryPriority))
-      if (!expected && !committed) throw new Error("La prioridad Codex cambió; actualiza el listado")
+      if (!priorityUpdateMatches(state, update)) throw new Error("La prioridad Codex cambió; actualiza el listado")
     }
     const rpc = await (options.openRpc ?? openCodexRpc)({ databasePath, codexHome: options.codexHome ?? defaultHome() })
     try {
-      for (const item of updates) await updateLocked({ databasePath, sessionID: item.sessionID, update: () => ({
-        priority: item.priority, ...(item.directoryPriority === undefined ? {} : { directoryPriority: item.directoryPriority }),
-      }) }, rpc)
+      for (const item of updates) await updateLocked({ databasePath, sessionID: item.sessionID, update: () => priorityUpdatePatch(item) }, rpc)
     } finally { await rpc.close() }
   }
   await locked(0)
