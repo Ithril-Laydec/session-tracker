@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import signal
-from tracked_terminal import stop_helper, native_binary, command_path, run_client
+from tracked_terminal import BoundedExitOutput, stop_helper, native_binary, command_path, run_client
 
 CLIENT = "codex"
 LABEL = "Codex"
@@ -84,79 +84,13 @@ def finish_session_tracking(identity):
         return False
 
 
-class ExitOutput:
-    """Stream active UI bytes; retain only a bounded tail after input modes end."""
-    DISABLE = b"\x1b[?2004l"
-    ENABLE = b"\x1b[?2004h"
-    LIMIT = 65536
+class ExitOutput(BoundedExitOutput):
     PREFIXES = (b"Token usage:", b"To continue this session, run:")
 
-    def __init__(self, emit):
-        self.emit = emit
-        self.pending = b""
-        self.tail = None
-
-    def feed(self, data):
-        self.pending += data
-        while True:
-            markers = [(self.pending.find(marker), marker) for marker in (self.DISABLE, self.ENABLE)]
-            markers = [(pos, marker) for pos, marker in markers if pos >= 0]
-            if not markers:
-                # Keep a split mode sequence until the next read.
-                keep = max((n for n in range(1, len(self.DISABLE))
-                            if any(self.pending.endswith(m[:n]) for m in (self.DISABLE, self.ENABLE))), default=0)
-                chunk = self.pending[:-keep] if keep else self.pending
-                self.pending = self.pending[-keep:] if keep else b""
-                self.append(chunk)
-                return
-            pos, marker = min(markers)
-            self.append(self.pending[:pos])
-            self.pending = self.pending[pos + len(marker):]
-            if self.tail is not None:
-                self.emit(self.tail)
-            self.emit(marker)
-            self.tail = b"" if marker == self.DISABLE else None
-
-    def append(self, data):
-        if self.tail is None:
-            self.emit(data)
-        else:
-            self.tail += data
-            starts = [self.tail.find(p) for p in self.PREFIXES]
-            starts = [p for p in starts if p >= 0]
-            if starts:
-                start = min(starts)
-                self.emit(self.tail[:start])
-                self.tail = self.tail[start:]
-            else:
-                # A handoff to a shell/editor also releases input modes. Stream
-                # its output immediately instead of buffering the whole handoff.
-                keep = max((n for p in self.PREFIXES for n in range(1, len(p))
-                            if self.tail.endswith(p[:n])), default=0)
-                self.emit(self.tail[:-keep] if keep else self.tail)
-                self.tail = self.tail[-keep:] if keep else b""
-            if len(self.tail) > self.LIMIT:
-                self.emit(self.tail)
-                self.tail = None
-
-    def finish(self, replace_footer):
-        self.append(self.pending)
-        self.pending = b""
-        tail = self.tail or b""
-        self.tail = None
-        if replace_footer:
-            # Only remove the exact known native footer at EOF, never errors or
-            # transcript content. ANSI SGRs may decorate commands and titles.
-            starts = [tail.find(p) for p in self.PREFIXES]
-            starts = [p for p in starts if p >= 0]
-            if starts:
-                start = min(starts)
-                plain = re.sub(rb"\x1b\[[0-9;]*m", b"", tail[start:]).replace(b"\r\n", b"\n")
-                if re.fullmatch(rb"(?:Token usage: [^\n]*\n)?To continue this session, run:\n"
-                                rb"  codex resume [a-zA-Z0-9_-]+\n"
-                                rb"(?:Or run codex resume and select [^\n]*\.\n)?\s*", plain):
-                    tail = tail[:start]
-        self.emit(tail)
+    def is_footer(self, plain, session_id):
+        return re.fullmatch(rb"(?:Token usage: [^\n]*\n)?To continue this session, run:\n"
+                            rb"  codex resume [a-zA-Z0-9_-]+\n"
+                            rb"(?:Or run codex resume and select [^\n]*\.\n)?\s*", plain) is not None
 
 
 

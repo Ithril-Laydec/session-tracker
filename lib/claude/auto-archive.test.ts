@@ -55,6 +55,7 @@ async function setup() {
     env,
     binding: async () => binding,
     alive: async () => live,
+    evidenceWaitMilliseconds: 0,
     exit: async () => {
       expect(listClaudeEntries(store)[0]!.lifecycle).toBe("archived")
       exits++
@@ -185,6 +186,71 @@ test("Claude auto-archive waits for native final Stop, saves before exit, consum
     await s.hook("PostToolUse")
     expect(s.exits).toBe(1)
     expect(listClaudeEntries(s.store)[0]!.terminal).toBe("closed")
+  }))
+
+test("async Claude Stop waits for the native final transcript flush", () =>
+  fixture(async (s) => {
+    await s.arm()
+    s.options.evidenceWaitMilliseconds = 500
+    const stop = s.hook("Stop", { last_assistant_message: marker })
+    await Bun.sleep(35)
+    await s.append("assistant", "delayed-final", [{ type: "text", text: marker }])
+    await stop
+    expect(s.exits).toBe(1)
+  }))
+
+test("new input cancels while async Stop awaits its transcript flush", () =>
+  fixture(async (s) => {
+    await s.arm()
+    s.options.evidenceWaitMilliseconds = 500
+    const stop = s.hook("Stop", { last_assistant_message: marker })
+    await Bun.sleep(35)
+    await s.hook("UserPromptSubmit")
+    await s.append("user", "new-user", "new request")
+    await s.append("assistant", "delayed-final", [{ type: "text", text: marker }])
+    await stop
+    expect(s.exits).toBe(0)
+    expect(await s.runtime()).not.toHaveProperty("autoArchiveTurnID")
+    expect((await s.runtime()).activity).toBe("working")
+  }))
+
+test("Claude Stop without optional assistant text uses a fresh native final", () =>
+  fixture(async (s) => {
+    await s.arm()
+    await s.append("user", "tool-result", [
+      { type: "tool_result", tool_use_id: "arm", content: "helper completed" },
+    ])
+    await s.append("assistant", "native-final", [{ type: "text", text: marker }])
+    await s.hook("Stop")
+    expect(s.exits).toBe(1)
+    expect(listClaudeEntries(s.store)[0]!.lifecycle).toBe("archived")
+  }))
+
+test("missing Stop text cannot authorize stale evidence or override an explicit non-final payload", () =>
+  fixture(async (s) => {
+    await s.finish()
+    await s.hook("UserPromptSubmit")
+    await s.arm()
+    await s.hook("Stop")
+    expect(s.exits).toBe(0)
+    await s.hook("UserPromptSubmit")
+    await s.arm()
+    await s.append("assistant", "new-final", [{ type: "text", text: marker }])
+    await s.hook("Stop", { last_assistant_message: "Still working" })
+    expect(s.exits).toBe(0)
+    expect(await s.runtime()).not.toHaveProperty("autoArchiveTurnID")
+  }))
+
+test("malformed optional Stop text cannot authorize a native final", () =>
+  fixture(async (s) => {
+    for (const value of [null, 42, { text: marker }]) {
+      await s.hook("UserPromptSubmit")
+      await s.arm()
+      await s.append("assistant", crypto.randomUUID(), [{ type: "text", text: marker }])
+      await s.hook("Stop", { last_assistant_message: value })
+      expect(s.exits).toBe(0)
+      expect(await s.runtime()).not.toHaveProperty("autoArchiveTurnID")
+    }
   }))
 
 test("a marker alone, stale native assistant or non-final marker cannot archive", () =>

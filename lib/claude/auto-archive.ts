@@ -33,6 +33,26 @@ export interface ClaudeTurnEvidence {
   final: boolean
 }
 
+/** Async Stop hooks let Claude flush its final message while we await evidence. */
+export async function waitClaudeFinalEvidence(
+  path: string,
+  sessionID: string,
+  armed: ClaudeArchiveRuntime,
+  milliseconds: number,
+): Promise<void> {
+  const deadline = performance.now() + milliseconds
+  while (true) {
+    const evidence = await readClaudeTurnEvidence(path, sessionID)
+    if (
+      (evidence && evidence.userID !== armed.autoArchiveUserID) ||
+      (evidence?.final && evidence.assistantID !== armed.autoArchiveAssistantID) ||
+      performance.now() >= deadline
+    )
+      return
+    await Bun.sleep(Math.min(25, Math.max(0, deadline - performance.now())))
+  }
+}
+
 /** Only the native principal transcript under this configured home is eligible. */
 export async function principalTranscript(
   path: unknown,

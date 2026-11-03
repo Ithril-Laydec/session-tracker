@@ -24,7 +24,11 @@ for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "P
     for group in groups:
         group["hooks"] = [hook for hook in group.get("hooks", []) if not owns_hook(hook)]
     groups[:] = [group for group in groups if group.get("hooks")]
-    groups.append({"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 5}]})
+    hook = {"type": "command", "command": command, "timeout": 5}
+    # Claude flushes the final transcript after synchronous Stop hooks return.
+    # Background execution lets the tracker verify that persisted final safely.
+    if event == "Stop": hook["async"] = True
+    groups.append({"matcher": "*", "hooks": [hook]})
 home.mkdir(parents=True, exist_ok=True, mode=0o700)
 if settings.exists():
     backup = settings.with_name("settings.json.before-session-tracker")

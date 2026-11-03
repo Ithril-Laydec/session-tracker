@@ -41,6 +41,8 @@ test("Claude installer preserves existing hooks/settings, backs up once and is i
     expect(hooks).toHaveLength(2)
     expect(hooks[0].command).toBe("echo existing")
     expect(hooks[1].command).toContain("bin/claude-hook.ts")
+    expect(hooks[1].async).toBe(true)
+    expect(settings.hooks.UserPromptSubmit[0].hooks[0].async).toBeUndefined()
     expect(
       JSON.parse(
         await readFile(

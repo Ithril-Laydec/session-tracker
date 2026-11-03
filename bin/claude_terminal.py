@@ -1,7 +1,27 @@
 """Claude-specific CLI policy; terminal handling and summaries are shared with Codex."""
 from pathlib import Path
+import re
 import sys
-from tracked_terminal import PlainOutput as ExitOutput, native_binary, command_path, run_client
+from tracked_terminal import BoundedExitOutput, native_binary, command_path, run_client
+
+class ExitOutput(BoundedExitOutput):
+    # Retain the native hint's single leading line break even across reads.
+    # The shared filter emits it unchanged unless the whole footer is replaced.
+    PREFIXES = tuple(
+        newline + style + b"Resume this session with:"
+        for newline in (b"\r\n", b"\n")
+        for style in (b"", b"\x1b[2m")
+    ) + (b"Resume this session with:",)
+
+    def is_footer(self, plain, session_id):
+        match = re.fullmatch(rb"\n?Resume this session with:\nclaude --resume ([a-zA-Z0-9_-]+)\n\s*", plain)
+        return match is not None and session_id is not None and match[1].decode("ascii") == session_id
+
+    def preserved_suffix(self, tail):
+        # Ink may show the cursor after the native hint. Keep that cleanup byte.
+        match = re.search(rb"(?:\x1b\[\?25h[ \t\r\n]*)+$", tail)
+        return match[0] if match else b""
+
 
 CLIENT = "claude"
 LABEL = "Claude"

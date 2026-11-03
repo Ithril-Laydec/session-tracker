@@ -105,10 +105,17 @@ required first.
 Claude has no Codex-style hook `turn_id`. Its adapter creates a disposable turn
 token at `UserPromptSubmit`; arming records only the current native user-message
 UUID and assistant UUID from the principal transcript. Stop requires a new native
-assistant message with the final marker and the same user anchor, plus the marker
-in the native hook payload. Tool-result rows, sidechains and subagent transcripts
+assistant message with the final marker and the same user anchor. When the native
+hook supplies its optional `last_assistant_message`, that text must also end with
+the marker; when omitted, the verified transcript supplies the final evidence.
+Tool-result rows, sidechains and subagent transcripts
 are excluded. Transcripts are streamed to derive IDs/booleans; no message contents
 are stored in the tracker runtime.
+
+The installed Stop hook runs asynchronously: Claude flushes its final transcript
+after synchronous Stop hooks return. The adapter waits up to 1.5 seconds for fresh
+evidence without holding the runtime lock, then revalidates the turn under lock.
+New input or cancellation during that wait makes the old Stop a no-op.
 
 New input, session start/end, compaction and StopFailure cancel the request.
 Missing/foreign Stop identity cannot consume the principal request. Pending input
@@ -116,7 +123,8 @@ or a dead process prevents closure. The sidecar archive and closed runtime are
 committed before removing presence and requesting the common PID-pinned exit.
 A failed metadata write prevents exit; a failed exit leaves archived state closed.
 
-Re-run `scripts/install-claude.py` after updating, so `PreCompact` is registered.
+Re-run `scripts/install-claude.py` after updating, so `PreCompact` is registered
+and Stop uses background execution.
 An already-open Claude conversation must receive a new prompt before arming; older
 runtime without a verified active-turn token is rejected. The helper supports
 standard principal transcripts under the configured Claude home's `projects/`
@@ -126,7 +134,7 @@ directory and rejects unverifiable/custom transcript paths.
 
 `claude-tracked` and `codex-tracked` share `bin/tracked_terminal.py` for output
 relay, process-bound summary validation and exact terminal restoration. Native
-CLI mode detection and Codex bootstrap/finalizer/footer handling stay in small
+CLI mode detection, native footer recognition and Codex bootstrap/finalizer stay in small
 adapters. Claude print/help/version and administrative subcommands pass directly
 to its native binary without PTY supervision or injected Codex flags.
 
@@ -137,6 +145,12 @@ is an OSC 8 link to `claude-session:///<UUID>`; the ID is literal and retains it
 color. `NO_COLOR` disables color while retaining the link. Terminal controls in
 titles and state belonging to another process/boot are rejected or sanitized.
 Stash/keep retain the resume command and title without claiming an archive.
+
+The shared bounded EOF filter replaces Claude's exact native resume hint only
+when its ID matches the verified summary, including its single leading line break.
+Cursor cleanup is preserved, as are
+stderr, unknown trailing diagnostics and hints without a verified matching owner.
+Active TUI output streams unchanged.
 
 Hooks only save summary metadata before signaling the verified native process;
 they never print into the TUI. The waiting wrapper restores the terminal before

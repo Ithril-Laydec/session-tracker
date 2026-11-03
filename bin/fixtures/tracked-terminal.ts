@@ -37,11 +37,20 @@ if mode.startswith(('archive-title','normal-title')):
     state={'schemaVersion':1,'sessionID':'00000000-0000-0000-0000-000000000001',
         'binding':{'process':{'pid':os.getpid(),'startTicks':ticks,'bootID':boot}},
         'closedExplicitly':mode.startswith('archive-title'),'autoArchived':mode=='archive-title','exitTitle':'Título de prueba','exitColor':'38;2;148;226;213'}
-    if mode=='archive-title-foreign': state['binding']['process']['bootID']='old-boot'
+    if mode=='archive-title-foreign' or mode.endswith('foreign-binding'): state['binding']['process']['bootID']='old-boot'
     if mode=='archive-title-manual': state['manualArchived']=True
     if mode=='archive-title-unsafe': state['exitTitle']='Título\\x1b[31m\\ninyectado\\x1b]0;evil\\x07'
     (directory/('.%s-%d-%s.state' % (client,os.getpid(),ticks))).write_text(json.dumps(state))
     time.sleep(.05)
+    if mode.startswith('archive-title-footer'):
+        os.write(1,b'\\x1b[?2004l\\x1b[<u\\x1b[?25h\\x1b7\\x1b[r\\x1b8\\x1b]0;\\x07\\r\\n')
+        resume_id='00000000-0000-0000-0000-000000000002' if mode.endswith('foreign-id') else state['sessionID']
+        footer=('\\x1b[2mResume this session with:\\nclaude --resume '+resume_id+'\\n\\x1b[22m').encode()
+        for i in range(0,len(footer),5):
+            os.write(1,footer[i:i+5]);time.sleep(.001)
+        os.write(1,b'\\x1b[?25h')
+        if mode.endswith('warning'): os.write(1,b'Unexpected diagnostic\\n')
+        if mode.endswith('stderr'): os.write(2,b'Important stderr diagnostic\\n')
     if mode.startswith('archive-title'): os.kill(os.getpid(),signal.SIGTERM)
     os.write(1,b'\\x1b[?1049l\\x1b[?2004l')
     if client=='codex': print('Token usage: total=42 input=40 output=2')

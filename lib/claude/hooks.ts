@@ -8,6 +8,7 @@ import {
   principalTranscript,
   readClaudeTurnEvidence,
   verifiedClaudeRuntime,
+  waitClaudeFinalEvidence,
 } from "./auto-archive"
 import { readClaudeHookActivity, reduceClaudeHookActivity } from "./hook-state"
 export { hookActivity } from "./hook-state"
@@ -78,6 +79,7 @@ export async function handleClaudeHook(
     now?: () => number
     alive?: (binding: ClientBinding) => Promise<boolean>
     exit?: (binding: ClientBinding) => Promise<void>
+    evidenceWaitMilliseconds?: number
   } = {},
 ) {
   if (
@@ -120,11 +122,46 @@ export async function handleClaudeHook(
     id = input.session_id,
     now = (options.now ?? Date.now)()
   const paths = clientRuntimePaths(directory, "claude", binding)
+  let awaitedTurn: { turnID?: string; pendingTurnID: string } | undefined
+  // Native synchronous Stop runs before the final JSONL flush. Our installed
+  // Stop hook is asynchronous, so wait without holding the runtime lock: new
+  // user input can cancel immediately. Everything is revalidated under lock.
+  if (
+    input.hook_event_name === "Stop" &&
+    (input.last_assistant_message === undefined ||
+      hasAutoArchiveFinal(input.last_assistant_message))
+  ) {
+    const armed = verifiedClaudeRuntime(
+      await readRuntimeJSON(paths.state),
+      binding,
+    )
+    if (armed?.sessionID === id && armed.autoArchiveTurnID) {
+      const transcript = await principalTranscript(input.transcript_path, id, env)
+      if (transcript && transcript === armed.transcriptPath) {
+        awaitedTurn = {
+          turnID: armed.turnID,
+          pendingTurnID: armed.autoArchiveTurnID,
+        }
+        await waitClaudeFinalEvidence(
+          transcript,
+          id,
+          armed,
+          options.evidenceWaitMilliseconds ?? 1500,
+        )
+      }
+    }
+  }
   let exitAfterSave = false
   await withFileLock(paths.lock, async () => {
     const rawRuntime = await readRuntimeJSON(paths.state)
     const verified = verifiedClaudeRuntime(rawRuntime, binding)
     const current = verified?.sessionID === id ? verified : undefined
+    if (
+      awaitedTurn &&
+      (current?.turnID !== awaitedTurn.turnID ||
+        current?.autoArchiveTurnID !== awaitedTurn.pendingTurnID)
+    )
+      return
     if (current?.closedExplicitly || current?.exitIntent === "keep") return
     if (
       current?.ended &&
@@ -242,7 +279,11 @@ export async function handleClaudeHook(
       current?.autoArchiveTurnID &&
       input.hook_event_name === "Stop" &&
       transcriptPath &&
-      hasAutoArchiveFinal(input.last_assistant_message)
+      // Claude's native Stop payload makes this field optional. The persisted
+      // principal transcript remains authoritative when it is absent; an
+      // explicit non-final payload still vetoes an old transcript marker.
+      (input.last_assistant_message === undefined ||
+        hasAutoArchiveFinal(input.last_assistant_message))
     ) {
       const evidence = await readClaudeTurnEvidence(transcriptPath, id)
       final =

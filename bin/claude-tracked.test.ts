@@ -9,6 +9,58 @@ const id = "00000000-0000-0000-0000-000000000001"
 const color = claudeThreadColor(id)
 const options = { client: "claude" }
 
+test("Claude EOF filtering preserves active UI and unknown bytes across every chunk width", () => {
+  const result = spawnSync("python3", ["-c", `
+import sys
+sys.dont_write_bytecode=True
+sys.path.insert(0,sys.argv[1])
+from claude_terminal import ExitOutput
+session='${id}'
+footer=('Resume this session with:\\r\\nclaude --resume '+session+'\\r\\n').encode()
+end=b'\\x1b[?2004l';cursor=b'\\x1b[?25h'
+for leading,kept in [(b'',b''),(b'\\n',b''),(b'\\r\\n',b''),(b'\\n\\n',b'\\n'),
+                     (b'\\n\\x1b[2m',b''),(b'\\r\\n\\x1b[2m',b'')]:
+    for width in range(1,len(footer+end+cursor+leading)):
+        chunks=[];output=ExitOutput(chunks.append);data=end+leading+footer+cursor
+        for offset in range(0,len(data),width): output.feed(data[offset:offset+width])
+        output.finish(True,session)
+        assert b''.join(chunks)==end+kept+cursor
+        chunks=[];output=ExitOutput(chunks.append)
+        for offset in range(0,len(data),width): output.feed(data[offset:offset+width])
+        output.finish(False,session)
+        assert b''.join(chunks)==data
+for data,replace,target in [(footer,True,session),(end+footer,False,session),
+    (end+footer,True,'foreign'),(end+footer+b'warning\\n',True,session),
+    (end+footer+b'\\x1b[?2004hactive UI',True,session),(end+footer+b'x'*70000,True,session)]:
+    chunks=[];output=ExitOutput(chunks.append);output.feed(data);output.finish(replace,target)
+    assert b''.join(chunks)==data
+`, import.meta.dir], { encoding: "utf8" })
+  expect(result.stderr).toBe("")
+  expect(result.status).toBe(0)
+})
+
+test("Claude replaces only its matching native EOF footer and preserves stderr diagnostics", () => {
+  for (const mode of ["archive-title-footer", "archive-title-footer-stderr"]) {
+    const actual = runPTY(mode, [], options)
+    expect(actual.output).toContain(`cl --resume \x1b[${color}m${id}`)
+    expect(actual.output).not.toContain("Resume this session with:")
+    expect(actual.output).not.toContain("claude --resume ")
+    expect(actual.output).not.toContain("\x1b]0;\x07\r\n")
+    if (mode.endsWith("stderr"))
+      expect(actual.output).toContain("Important stderr diagnostic")
+  }
+})
+
+test("Claude preserves native hints for foreign bindings, foreign IDs and unknown trailing output", () => {
+  for (const suffix of ["foreign-binding", "foreign-id", "warning"]) {
+    const actual = runPTY(`archive-title-footer-${suffix}`, [], options)
+    expect(actual.output).toContain("Resume this session with:")
+    expect(actual.output).toContain("claude --resume ")
+    if (suffix === "foreign-binding") expect(actual.output).not.toContain("cl --resume ")
+    if (suffix === "warning") expect(actual.output).toContain("Unexpected diagnostic")
+  }
+})
+
 test("Claude manual and auto archive render the shared footer after terminal restoration, with literal OSC8 resume ID", () => {
   for (const [mode, label] of [
     ["archive-title-manual", "Archived."],

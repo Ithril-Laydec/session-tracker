@@ -71,16 +71,96 @@ def closed_summary(identity, arguments, adapter):
         command = adapter.resume_command(session_id, arguments)
         if os.environ.get("KITTY_WINDOW_ID") and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", resume_id):
             command = f"\x1b]8;;{adapter.PROTOCOL}:///{resume_id}\x1b\\{command}\x1b]8;;\x1b\\"
-        return f"{prefix}{command}\n{title}\n"
+        return f"{prefix}{command}\n{title}\n", resume_id
     except (OSError, ValueError, TypeError, AttributeError):
         pass
+
+
+class BoundedExitOutput:
+    """Stream active UI bytes; retain only a bounded tail after input modes end."""
+    DISABLE = b"\x1b[?2004l"
+    ENABLE = b"\x1b[?2004h"
+    LIMIT = 65536
+    PREFIXES = ()
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.pending = b""
+        self.tail = None
+
+    def feed(self, data):
+        self.pending += data
+        while True:
+            markers = [(self.pending.find(marker), marker) for marker in (self.DISABLE, self.ENABLE)]
+            markers = [(pos, marker) for pos, marker in markers if pos >= 0]
+            if not markers:
+                # Keep a split mode sequence until the next read.
+                keep = max((n for n in range(1, len(self.DISABLE))
+                            if any(self.pending.endswith(m[:n]) for m in (self.DISABLE, self.ENABLE))), default=0)
+                chunk = self.pending[:-keep] if keep else self.pending
+                self.pending = self.pending[-keep:] if keep else b""
+                self.append(chunk)
+                return
+            pos, marker = min(markers)
+            self.append(self.pending[:pos])
+            self.pending = self.pending[pos + len(marker):]
+            if self.tail is not None:
+                self.emit(self.tail)
+            self.emit(marker)
+            self.tail = b"" if marker == self.DISABLE else None
+
+    def append(self, data):
+        if self.tail is None:
+            self.emit(data)
+        else:
+            self.tail += data
+            starts = [self.tail.find(p) for p in self.PREFIXES]
+            starts = [p for p in starts if p >= 0]
+            if starts:
+                start = min(starts)
+                self.emit(self.tail[:start])
+                self.tail = self.tail[start:]
+            else:
+                # A handoff to a shell/editor also releases input modes. Stream
+                # its output immediately instead of buffering the whole handoff.
+                keep = max((n for p in self.PREFIXES for n in range(1, len(p))
+                            if self.tail.endswith(p[:n])), default=0)
+                self.emit(self.tail[:-keep] if keep else self.tail)
+                self.tail = self.tail[-keep:] if keep else b""
+            if len(self.tail) > self.LIMIT:
+                self.emit(self.tail)
+                self.tail = None
+
+    def finish(self, replace_footer, session_id=None):
+        self.append(self.pending)
+        self.pending = b""
+        tail = self.tail or b""
+        self.tail = None
+        if replace_footer:
+            starts = [tail.find(p) for p in self.PREFIXES]
+            starts = [p for p in starts if p >= 0]
+            if starts:
+                start = min(starts)
+                suffix = self.preserved_suffix(tail)
+                candidate = tail[start:len(tail) - len(suffix)] if suffix else tail[start:]
+                plain = re.sub(rb"\x1b\[[0-9;]*m", b"", candidate).replace(b"\r\n", b"\n")
+                if self.is_footer(plain, session_id):
+                    tail = tail[:start] + suffix
+        self.emit(tail)
+
+
+    def is_footer(self, plain, session_id):
+        return False
+
+    def preserved_suffix(self, tail):
+        return b""
 
 
 class PlainOutput:
     """Clients without a recognized native footer stream every byte unchanged."""
     def __init__(self, emit): self.emit = emit
     def feed(self, data): self.emit(data)
-    def finish(self, replace_footer): pass
+    def finish(self, replace_footer, session_id=None): pass
 
 
 def native_binary(name, wrapper, override=None):
@@ -230,9 +310,10 @@ def run_client(adapter, wrapper):
         close_failed = False
         if status == 0 and pending_signal is None and identity is not None:
             close_failed = not adapter.finalize(identity)
-        summary = closed_summary(identity, arguments, adapter) if status is not None else None
+        summary_data = closed_summary(identity, arguments, adapter) if status is not None else None
+        summary, session_id = summary_data if summary_data else (None, None)
         try:
-            relay.output.finish(bool(summary))
+            relay.output.finish(bool(summary), session_id)
         except OSError:
             pass
         try:
