@@ -226,6 +226,16 @@ test("Claude Stop without optional assistant text uses a fresh native final", ()
     expect(listClaudeEntries(s.store)[0]!.lifecycle).toBe("archived")
   }))
 
+test("Claude auto-archive cannot close a principal while a child still works", () =>
+  fixture(async (s) => {
+    await s.arm()
+    await s.hook("SubagentStart", { agent_id: "background-child" })
+    await s.finish()
+    expect(s.exits).toBe(0)
+    expect((await s.runtime()).activity).toBe("working")
+    expect(listClaudeEntries(s.store)[0]!.lifecycle).toBe("open")
+  }))
+
 test("missing Stop text cannot authorize stale evidence or override an explicit non-final payload", () =>
   fixture(async (s) => {
     await s.finish()

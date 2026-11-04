@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { mkdtemp, rm, readFile } from "node:fs/promises"
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { handleClaudeHook, findClaudeBinding, claudeInstance } from "./hooks"
@@ -34,12 +34,17 @@ async function fixture(
       XDG_RUNTIME_DIR: root,
     }
   try {
+    const project = join(env.CLAUDE_CONFIG_DIR, "projects", "fixture")
+    await mkdir(project, { recursive: true })
+    const transcript = join(project, "session-one.jsonl")
+    await writeFile(transcript, "")
     await run(env, (event, extra = {}) =>
       handleClaudeHook(
         {
           session_id: "session-one",
           cwd: "/project",
           hook_event_name: event,
+          transcript_path: transcript,
           ...extra,
         },
         { env, binding: async () => binding, now: () => 1000 },
@@ -49,6 +54,73 @@ async function fixture(
     await rm(root, { recursive: true, force: true })
   }
 }
+
+test("Claude child lifecycle updates only its registered principal through concurrent background work", () =>
+  fixture(async (env, hook) => {
+    const store = defaultClaudeStorePath(env)
+    const runtime = join(env.XDG_RUNTIME_DIR!, "opencode-session-tracker-v2")
+    const snapshotPath = join(runtime, `${claudeInstance(binding)}.json`)
+    const activity = async () => parseSnapshot(JSON.parse(await readFile(snapshotPath, "utf8")))!.observation.activity
+    const background = (ids: string[]) => ids.map((id) => ({ id, type: "subagent", status: "running" }))
+    await hook("SubagentStart", { agent_id: "unregistered" })
+    expect(listClaudeEntries(store)).toHaveLength(0)
+    await hook("SessionStart")
+    await hook("UserPromptSubmit")
+    await hook("SubagentStart", { agent_id: "one", cwd: "/child-worktree" })
+    await hook("SubagentStart", { agent_id: "two" })
+    await hook("SubagentStart", { agent_id: "foreign", session_id: "other" })
+    await hook("SubagentStart", { agent_id: "bad-path", transcript_path: "/missing/session-one.jsonl" })
+    await hook("PreToolUse", { agent_id: "one", tool_name: "AskUserQuestion", tool_use_id: "child-question" })
+    await hook("Stop", { background_tasks: background(["one", "two"]) })
+    expect(await activity()).toBe("working")
+    await hook("SubagentStop", { agent_id: "one", agent_transcript_path: "/child.jsonl", background_tasks: background(["one", "two"]) })
+    await hook("Stop", { background_tasks: background(["two"]) })
+    expect(await activity()).toBe("working")
+    await hook("SubagentStop", { agent_id: "two" })
+    expect(await activity()).toBe("working")
+    await hook("Stop", { background_tasks: [] })
+    expect(await activity()).toBe("stopped")
+    expect(listClaudeEntries(store)).toMatchObject([{ sessionID: "session-one", directory: "/project" }])
+    const state = JSON.parse(await readFile(join(runtime, `.${claudeInstance(binding)}.state`), "utf8"))
+    expect(state.activeSubagents).toEqual([])
+    expect(state.finishedSubagents.sort()).toEqual(["one", "two"])
+    await hook("SessionEnd", { reason: "prompt_input_exit" })
+    await hook("SubagentStart", { agent_id: "late" })
+    expect(listClaudeEntries(store)[0]!.terminal).toBe("closed")
+  }))
+
+test("Claude scopes a child's native background Bash IDs to its principal without retaining tool output", () =>
+  fixture(async (env, hook) => {
+    await hook("SessionStart")
+    await hook("UserPromptSubmit")
+    await hook("SubagentStart", { agent_id: "child" })
+    const folder = join(env.CLAUDE_CONFIG_DIR!, "projects", "fixture", "session-one", "subagents")
+    await mkdir(folder, { recursive: true })
+    const childPath = join(folder, "agent-child.jsonl")
+    await writeFile(childPath, "")
+    await hook("PostToolUse", {
+      agent_id: "child", transcript_path: childPath, cwd: "/child-worktree", tool_name: "Bash",
+      tool_response: { backgroundTaskId: "owned", stdout: "secret output", stderr: "secret error" },
+    })
+    await hook("PostToolUse", {
+      agent_id: "stranger", tool_name: "Bash", tool_response: { backgroundTaskId: "unowned" },
+    })
+    const runtime = join(env.XDG_RUNTIME_DIR!, "opencode-session-tracker-v2")
+    const statePath = join(runtime, `.${claudeInstance(binding)}.state`)
+    expect(JSON.parse(await readFile(statePath, "utf8")).subagentTasks).toEqual({ child: ["owned"] })
+    const background_tasks = [{ id: "owned", type: "shell", status: "running" }]
+    await hook("SubagentStop", { agent_id: "child", background_tasks })
+    await hook("Stop", { background_tasks })
+    const state = JSON.parse(await readFile(statePath, "utf8"))
+    expect(state.activity).toBe("working")
+    expect(state.activeSubagents).toEqual(["child"])
+    expect(JSON.stringify(state)).not.toContain("secret")
+    expect(listClaudeEntries(defaultClaudeStorePath(env))[0]!.directory).toBe("/project")
+    await hook("SubagentStart", { agent_id: "child" })
+    await hook("SubagentStop", { agent_id: "child", background_tasks: [] })
+    await hook("Stop", { background_tasks: [] })
+    expect(JSON.parse(await readFile(statePath, "utf8")).activity).toBe("stopped")
+  }))
 test("Claude lifecycle preserves crash recovery, excludes children and only explicit quit closes terminal", () =>
   fixture(async (env, hook) => {
     const path = defaultClaudeStorePath(env)

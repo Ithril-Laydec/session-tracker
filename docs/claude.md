@@ -10,7 +10,8 @@ python3 scripts/install-claude.py
 The installer merges its own hooks into `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`,
 preserves unrelated settings and hooks, and keeps the first settings backup beside
 that file. Run it again after moving the checkout. The current hook registration
-includes `StopFailure`, `PostToolBatch` and MCP elicitation events; use a current
+includes `StopFailure`, `PostToolBatch`, MCP elicitation and
+`SubagentStart`/`SubagentStop` events; use a current
 Claude Code version supporting those events. Start a new terminal client after
 installation. `bin/claude-tracked --dangerously-skip-permissions` launches the
 installed Claude binary with tracker commands in PATH and the same terminal
@@ -50,13 +51,31 @@ process. The common exit helper pins that process with `pidfd` before signaling.
 so an exit hook can finish. Slash-command files can execute these binaries through
 Claude's local Bash expansion; no model request is needed.
 
-Activity comes from principal-session hooks: user/tool work is `working`, a
-pending approval, `AskUserQuestion` or MCP elicitation is `asking`, and `Stop` or
-`StopFailure` is `stopped`. Subagent/teammate hooks are ignored. Pending questions
+Activity combines principal work with its active subagents. User/tool work or
+any running/pending subagent is `working`; a principal pending approval,
+`AskUserQuestion` or MCP elicitation takes precedence as `asking`. A principal
+`Stop`/`StopFailure` is `stopped` only when no child is working. Pending questions
 survive unrelated parallel tool events. Permission events without a call ID use
 the previous call ID for that tool name; when unavailable, the conservative generic
 permission state clears on subsequent tool progress or stop. This is an observation
 of client events, not an independent native activity query.
+
+`SubagentStart` and `SubagentStop` update only an already registered principal
+with the same native session, process binding and principal `transcript_path`.
+Child tool hooks and `agent_transcript_path` cannot create a separate tracker row
+or change the parent's directory. The runtime retains child IDs and principal
+activity and owned background task IDs, without child prompts, descriptions or
+tool arguments. A known child's Bash `PostToolUse` may register its native
+`backgroundTaskId`, using either the principal transcript or that exact child's
+verified transcript. Native principal `Stop.background_tasks` reconciles in-flight
+subagents and their owned Bash tasks; unrelated shell tasks and future crons do
+not count. A child pausing while its Bash task runs remains working even if the
+native registry temporarily stops listing the subagent itself. Child completion
+keeps the principal working through its
+notification handoff until a subsequent principal Stop reports no active child.
+Completed IDs prevent an older asynchronous Stop from resurrecting a finished
+child or introducing a stopped flash during that handoff. Re-run the installer
+and restart Claude after updating to register both child lifecycle hooks.
 
 Snapshots use `client=claude` and qualified selector keys `claude:<native ID>`.
 They include `claudeHome` and `claudeStorePath` so `ws-restore` can restore the

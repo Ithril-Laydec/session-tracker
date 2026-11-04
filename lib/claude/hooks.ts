@@ -10,10 +10,15 @@ import {
   verifiedClaudeRuntime,
   waitClaudeFinalEvidence,
 } from "./auto-archive"
-import { readClaudeHookActivity, reduceClaudeHookActivity } from "./hook-state"
+import {
+  isSubagentID,
+  childBackgroundTaskID,
+  readClaudeHookActivity,
+  reduceClaudeHookActivity,
+} from "./hook-state"
 export { hookActivity } from "./hook-state"
-import { basename, isAbsolute } from "node:path"
-import { unlink } from "node:fs/promises"
+import { basename, dirname, join, isAbsolute } from "node:path"
+import { realpath, unlink } from "node:fs/promises"
 import { createSnapshotPublisher } from "../snapshot"
 import {
   findClientBinding,
@@ -84,12 +89,18 @@ export async function handleClaudeHook(
 ) {
   if (
     !record(input) ||
-    input.agent_id !== undefined ||
     typeof input.session_id !== "string" ||
     !/^[a-zA-Z0-9_-]+$/.test(input.session_id) ||
     typeof input.cwd !== "string" ||
     !isAbsolute(input.cwd)
   )
+    return
+  const subagentEvent = ["SubagentStart", "SubagentStop"].includes(
+    String(input.hook_event_name),
+  )
+  const childTaskEvent = childBackgroundTaskID(input) !== undefined
+  const childEvent = subagentEvent || childTaskEvent
+  if (childEvent ? !isSubagentID(input.agent_id) : input.agent_id !== undefined)
     return
   const allowed = [
     "SessionStart",
@@ -106,11 +117,13 @@ export async function handleClaudeHook(
     "Elicitation",
     "ElicitationResult",
     "PreCompact",
+    "SubagentStart",
+    "SubagentStop",
   ]
   if (!allowed.includes(String(input.hook_event_name))) return
   if (
     typeof input.transcript_path === "string" &&
-    /[/]subagents[/]/.test(input.transcript_path)
+    /[/]subagents[/]/.test(input.transcript_path) && !childTaskEvent
   )
     return
   const env = options.env ?? process.env,
@@ -175,6 +188,23 @@ export async function handleClaudeHook(
       id,
       env,
     )
+    const childTranscript =
+      childTaskEvent && current?.transcriptPath &&
+      typeof input.transcript_path === "string" &&
+      await realpath(input.transcript_path).catch(() => undefined) === join(
+        dirname(current.transcriptPath), id, "subagents", `agent-${input.agent_id}.jsonl`,
+      )
+    // Child lifecycle events belong to an already registered principal. Their
+    // separate agent_transcript_path never establishes a root or its directory.
+    if (
+      childEvent &&
+      (!current || (!childTranscript &&
+        (!transcriptPath || transcriptPath !== current.transcriptPath)))
+    )
+      return
+    if (childTaskEvent && !readClaudeHookActivity(rawRuntime, id, null)
+      .activeSubagents?.includes(String(input.agent_id)))
+      return
     // Foreign/missing Stop transcripts may not consume a principal's armed request.
     if (
       current?.autoArchiveTurnID &&
@@ -184,6 +214,12 @@ export async function handleClaudeHook(
       return
     let entry = mutateClaude(store, (db) => {
       const previous = getEntry(db, id)
+      if (childEvent) {
+        if (!previous || previous.terminal === "closed") return
+        const row = { ...previous, lastActivityAt: now, updatedAt: now }
+        putEntry(db, row)
+        return row
+      }
       if (input.hook_event_name === "SessionEnd") {
         if (previous && input.reason === "prompt_input_exit")
           putEntry(db, { ...previous, terminal: "closed" })
