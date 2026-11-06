@@ -18,7 +18,7 @@ import { defaultCodexDatabasePath } from "../lib/codex/paths"
 import { cycleCodexLifecycle } from "../lib/codex/store"
 import { readCodexEmptySessionIDs } from "../lib/codex/visibility"
 import { changePriorityOrder, priorityJournalPath, projectPriorityIntent, recoverPriorityIntent } from "../lib/priorities"
-import { assertClaudeResumeStore, assertCodexResumeDatabase, resumeCommand } from "../lib/resume"
+import { assertClaudeResumeStore, assertCodexResumeDatabase, resumeCommand, resumeDirectory } from "../lib/resume"
 import { getCodexRootSession } from "../lib/codex/catalog"
 
 const help = `st — conversaciones de OpenCode, Codex y Claude (session-tracker)
@@ -274,8 +274,9 @@ export async function main(args: string[]): Promise<void> {
   }
   if (clientOf(selected) === "claude") assertClaudeResumeStore(options.claudeStorePath!)
   const command = resumeCommand({ ...selected, localProvider: native?.localProvider, localModel: native?.localModel })
-  if (selected.moveDirectory) {
-    if (clientOf(selected) !== "opencode") throw new Error("Codex no permite trasladar una conversación desde st")
+  // Codex owns its cwd: resuming from here makes it offer the current directory, so no catalog move is needed.
+  if (selected.moveDirectory && clientOf(selected) !== "codex") {
+    if (clientOf(selected) !== "opencode") throw new Error("Claude no permite trasladar una conversación desde st")
     const current = (await load()).find((row) => sessionKey(row) === sessionKey(selected))
     if (!current) throw new Error("La conversación ya no existe")
     if (resolve(current.directory) !== resolve(selected.directory)) {
@@ -283,13 +284,15 @@ export async function main(args: string[]): Promise<void> {
       await mutate(() => moveDirectory(options.databasePath, selected.sessionID, selected.directory))
     }
   }
+  // A removed worktree keeps its catalog path; the client gets the closest existing directory instead.
+  const directory = selected.moveDirectory ? selected.directory : resumeDirectory(selected.directory)
   if (options.launchFile) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || selected.directory.includes("\0")) throw new Error("Datos de sesión no válidos")
-    await writeFile(options.launchFile, `${selected.sessionID}\0${selected.directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0`, { mode: 0o600 })
+    if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || directory.includes("\0")) throw new Error("Datos de sesión no válidos")
+    await writeFile(options.launchFile, `${selected.sessionID}\0${directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0`, { mode: 0o600 })
   } else {
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
     const invocation = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${command.map(quote).join(" ")}`
-    process.stdout.write(`cd -- ${quote(selected.directory)} && ${invocation}\n`)
+    process.stdout.write(`cd -- ${quote(directory)} && ${invocation}\n`)
   }
 }
 

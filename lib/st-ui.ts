@@ -258,7 +258,7 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
             priorityMode = false
             clearSearch(true)
           }
-          if (row && key === "o" && clientOf(row) === "codex") mutationError = "Codex no permite trasladar una conversación desde st; ábrela con Enter"
+          if (row && key === "o" && clientOf(row) === "claude") mutationError = "Claude no permite trasladar una conversación desde st; ábrela con Enter"
           else if (row) return { sessionID: row.sessionID, ...(row.client ? { client: row.client } : {}), directory: key === "o" ? options.cwd : row.directory, ...(key === "o" ? { moveDirectory: true as const } : {}) }
         } else if (key === "escape") {
           const returnToDirectory = !searching && !search && !priorityMode ? exactDirectory : undefined

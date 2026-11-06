@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { assertCodexResumeDatabase, resumeCommand } from "./resume"
+import { assertCodexResumeDatabase, resumeCommand, resumeDirectory } from "./resume"
 
 const temporary: string[] = []
 afterEach(async () => { await Promise.all(temporary.splice(0).map((path) => rm(path, { recursive: true, force: true }))) })
@@ -26,4 +26,12 @@ test("alternate Codex catalogs cannot open the wrong database and equivalent ali
   expect(() => assertCodexResumeDatabase(databasePath, env)).not.toThrow()
   expect(() => assertCodexResumeDatabase(alias, env)).not.toThrow()
   expect(() => assertCodexResumeDatabase(join(directory, "other.sqlite"), env)).toThrow("sólo admite consultas")
+})
+
+test("resume falls back to the nearest existing ancestor when the session directory was removed", () => {
+  const existing = new Set(["/", "/home/u", "/home/u/projects/app"])
+  const exists = (path: string) => existing.has(path)
+  expect(resumeDirectory("/home/u/projects/app", exists)).toBe("/home/u/projects/app")
+  expect(resumeDirectory("/home/u/projects/app/worktree-gone/sub", exists)).toBe("/home/u/projects/app")
+  expect(resumeDirectory("/gone/entirely", exists)).toBe("/")
 })

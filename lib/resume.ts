@@ -1,8 +1,8 @@
 import { defaultClaudeStorePath } from "./claude/paths"
 import { clientOf, type SessionRef } from "./client"
 import type { RootCatalogRow } from "./catalog"
-import { realpathSync } from "node:fs"
-import { resolve } from "node:path"
+import { realpathSync, statSync } from "node:fs"
+import { dirname, resolve } from "node:path"
 import { defaultCodexDatabasePath } from "./codex/paths"
 
 /** Literal argv shared by consumers; cwd and client environment belong to the launcher. */
@@ -18,6 +18,15 @@ export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRo
       "resume", "--yolo", reference.sessionID]
   }
   return ["codex-tracked", "resume", "--yolo", reference.sessionID]
+}
+
+const isDirectory = (path: string) => { try { return statSync(path).isDirectory() } catch { return false } }
+
+/** Removed worktrees must not strand a conversation: resume from the closest directory that still exists. */
+export function resumeDirectory(directory: string, exists: (path: string) => boolean = isDirectory): string {
+  let current = resolve(directory)
+  while (!exists(current) && dirname(current) !== current) current = dirname(current)
+  return current
 }
 
 /** An alternate catalog must never silently resume a same-named thread in another DB. */

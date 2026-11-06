@@ -626,12 +626,16 @@ Teclas:
   `Enter` abre la conversación única o permite elegir entre las terminales abiertas
   de ese directorio exacto; `Esc` vuelve al grupo. En la vista de directorios,
   `Tab` y `o` no actúan sobre una conversación arbitraria. `p` o `Esc` sale del modo.
-- `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación.
+- `Enter`: reanudar directamente en el proyecto de la sesión, sin confirmación. Si
+  su directorio ya no existe (p. ej. un worktree borrado), abre en el ancestro
+  existente más cercano; Codex pregunta entonces qué directorio usar.
 - `o`: en OpenCode, trasladar la asociación nativa al directorio actual y abrir allí. El
   destino debe ser un proyecto ya registrado en OpenCode. Si la conversación
   tiene un proceso vivo detectado, debe cerrarse antes de trasladarla. Se guarda
   una copia privada de su fila original junto a la DB, en `session-move-backups/`;
-  los mensajes y herramientas conservan sus IDs y contenido. En Codex muestra
+  los mensajes y herramientas conservan sus IDs y contenido. En Codex reanuda
+  desde el directorio actual sin tocar el catálogo: Codex ofrece usar el directorio
+  actual y lo adopta (sirve también si el original ya no existe). En Claude muestra
   que el traslado no está soportado y permite continuar en el selector.
 
 El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil

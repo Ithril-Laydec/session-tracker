@@ -285,15 +285,23 @@ describe("st interaction", () => {
     expect(await result).toEqual({ sessionID: "same", client: "codex", directory: "/projects/one" })
   })
 
-  test("Codex move shortcut explains the limitation and keeps the selector usable", async () => {
-    const app = harness([row("codex-root", { client: "codex" })])
+  test("Codex open-here resumes in the current directory and lets Codex adopt it", async () => {
+    const app = harness([row("codex-root", { client: "codex", directory: "/projects/one/removed-worktree" })])
     const result = runListingUI(app.options)
     await app.ready()
     app.keys.send("o")
-    await app.frame((frame) => frame.includes("Codex no permite"))
+    expect(await result).toEqual({ sessionID: "codex-root", client: "codex", directory: "/projects/one", moveDirectory: true })
+  })
+
+  test("Claude move shortcut explains the limitation and keeps the selector usable", async () => {
+    const app = harness([row("claude-root", { client: "claude" })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("o")
+    await app.frame((frame) => frame.includes("Claude no permite"))
     expect(app.exited).toBe(0)
     app.keys.send("enter")
-    expect(await result).toEqual({ sessionID: "codex-root", client: "codex", directory: "/projects/one" })
+    expect(await result).toEqual({ sessionID: "claude-root", client: "claude", directory: "/projects/one" })
   })
 
   test("initial loading does not claim the database or view is empty", async () => {
