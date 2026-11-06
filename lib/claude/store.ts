@@ -13,6 +13,8 @@ import type { RecoveryInfo, RecoverySaveResult } from "../recovery"
 import { readStoredState, METADATA_KEY, type Lifecycle } from "../model"
 export interface ClaudeEntry extends RootCatalogRow {
   client: "claude"
+  /** Origin of a native Claude title; a custom title is never downgraded to an AI one. */
+  titleSource?: "custom" | "ai"
   recovery?: RecoveryInfo
 }
 export function mutateClaude<T>(path: string, action: (db: Database) => T): T {

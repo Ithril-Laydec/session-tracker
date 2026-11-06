@@ -28,10 +28,17 @@ ${CLAUDE_TRACKER_STORE:-${CLAUDE_CONFIG_DIR:-~/.claude}/session-tracker.sqlite}
 This database stores tracker metadata only. Conversations remain in Claude's
 native storage; prompts, responses, tool arguments and audio are not copied.
 The selector lists Claude sessions after their first tracked hook; it does not
-import older native history automatically. A native custom `session_title`, when
-provided by Claude's hooks, updates the displayed title. Until then the fallback
-is `Claude · <directory>`. Renaming is picked up on the next hook that includes
-the title, including a subsequent resume.
+import older native history automatically.
+
+Titles follow Claude's native ones, in this order: the hook `session_title`
+(`/rename`), then the last `custom-title` and then the last `ai-title` marker in
+the principal transcript, then the previously stored title, and finally
+`Claude · <directory>`. Only the last 256 KiB of the transcript are scanned,
+and only those title markers are parsed. Claude appends them again every turn,
+so the tail is enough. Claude generates the AI title shortly after the first
+prompt, and the next hook picks it up. A custom title is never replaced by an
+AI one, even after a large turn pushes the custom marker out of the tail. Older
+sessions update on their next hook, for example after a resume.
 
 ## State and commands
 

@@ -45,7 +45,11 @@ import { record, type Activity } from "../model"
 import { withFileLock } from "../file-lock"
 import { notifyCatalogChange } from "../catalog-events"
 import { claudeHome, defaultClaudeStorePath } from "./paths"
-import { mutateClaude, getEntry, putEntry } from "./store"
+import { mutateClaude, getEntry, putEntry, type ClaudeEntry } from "./store"
+import {
+  readClaudeTranscriptTitle,
+  type ClaudeTranscriptTitle,
+} from "./transcript-title"
 /** Claude's native CLI policy stays in its adapter. */
 export const claudeBindingMatcher = {
   candidate: () => true,
@@ -75,6 +79,22 @@ export function findClaudeBinding(
 }
 export function claudeInstance(binding: ClientBinding) {
   return clientRuntimeInstance("claude", binding)
+}
+/** Hook title (/rename) > transcript custom > transcript AI > previous > fallback. */
+function claudeTitle(
+  hookTitle: unknown,
+  transcript: ClaudeTranscriptTitle | undefined,
+  previous: ClaudeEntry | undefined,
+  cwd: string,
+): Pick<ClaudeEntry, "title" | "titleSource"> {
+  if (typeof hookTitle === "string" && hookTitle.trim())
+    return { title: hookTitle.trim(), titleSource: "custom" }
+  // A custom title outside the bounded tail must not be replaced by an AI one.
+  if (transcript && (transcript.source === "custom" || previous?.titleSource !== "custom"))
+    return { title: transcript.title, titleSource: transcript.source }
+  return previous
+    ? { title: previous.title, titleSource: previous.titleSource }
+    : { title: `Claude · ${basename(cwd)}` }
 }
 export async function handleClaudeHook(
   input: unknown,
@@ -212,6 +232,10 @@ export async function handleClaudeHook(
       (!transcriptPath || transcriptPath !== current.transcriptPath)
     )
       return
+    const transcriptTitle =
+      !childEvent && input.hook_event_name !== "SessionEnd" && transcriptPath
+        ? await readClaudeTranscriptTitle(transcriptPath, id)
+        : undefined
     let entry = mutateClaude(store, (db) => {
       const previous = getEntry(db, id)
       if (childEvent) {
@@ -254,10 +278,7 @@ export async function handleClaudeHook(
           degraded: false,
         }),
         directory: input.cwd as string,
-        title:
-          typeof input.session_title === "string" && input.session_title.trim()
-            ? input.session_title.trim()
-            : (previous?.title ?? `Claude · ${basename(input.cwd as string)}`),
+        ...claudeTitle(input.session_title, transcriptTitle, previous, input.cwd as string),
         ...openTerminalPatch(interaction),
         ...(activityEvent
           ? {

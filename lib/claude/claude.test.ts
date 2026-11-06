@@ -346,3 +346,44 @@ test("slash keep submission does not reactivate an archived conversation before 
     expect(row.lifecycle).toBe("archived")
     expect(row.terminal).toBe("open")
   }))
+
+test("Claude titles come from native transcript titles without downgrading a custom title", () =>
+  fixture(async (env, hook) => {
+    const store = defaultClaudeStorePath(env)
+    const transcript = join(env.CLAUDE_CONFIG_DIR!, "projects", "fixture", "session-one.jsonl")
+    const title = () => listClaudeEntries(store)[0]!.title
+    const append = async (...rows: Record<string, unknown>[]) =>
+      writeFile(transcript, rows.map((row) => JSON.stringify({ sessionId: "session-one", ...row }) + "\n").join(""), { flag: "a" })
+    await hook("SessionStart")
+    expect(title()).toBe("Claude · project")
+    await append(
+      { type: "ai-title", aiTitle: "Foreign", sessionId: "other" },
+      { type: "user", message: { content: "ai-title" } },
+      { type: "ai-title", aiTitle: "  First idea " },
+    )
+    await hook("PreToolUse")
+    expect(title()).toBe("First idea")
+    await append({ type: "ai-title", aiTitle: "Better idea" }, { type: "ai-title", aiTitle: 7 })
+    await hook("Stop")
+    expect(title()).toBe("Better idea")
+    await append({ type: "custom-title", customTitle: "my-name" }, { type: "ai-title", aiTitle: "Later idea" })
+    await hook("Stop")
+    expect(title()).toBe("my-name")
+    // A huge turn can push the custom marker out of the bounded tail window.
+    await append({ type: "user", message: { content: "x".repeat(300_000) } }, { type: "ai-title", aiTitle: "Tail idea" })
+    await hook("Stop")
+    expect(title()).toBe("my-name")
+    await hook("Stop", { session_title: "Hook name" })
+    expect(title()).toBe("Hook name")
+    await writeFile(transcript, "not json\n")
+    await hook("Stop")
+    expect(title()).toBe("Hook name")
+  }))
+
+test("Claude transcript titles are read only from the principal transcript", () =>
+  fixture(async (env, hook) => {
+    const foreign = join(env.HOME!, "session-one.jsonl")
+    await writeFile(foreign, JSON.stringify({ type: "ai-title", aiTitle: "Foreign", sessionId: "session-one" }) + "\n")
+    await hook("SessionStart", { transcript_path: foreign })
+    expect(listClaudeEntries(defaultClaudeStorePath(env))[0]!.title).toBe("Claude · project")
+  }))
