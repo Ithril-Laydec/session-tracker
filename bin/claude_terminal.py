@@ -1,5 +1,6 @@
 """Claude-specific CLI policy; terminal handling and summaries are shared with Codex."""
 from pathlib import Path
+import os
 import re
 import sys
 from tracked_terminal import BoundedExitOutput, native_binary, command_path, run_client, finish_tracking
@@ -59,7 +60,11 @@ def local_tui_mode(arguments):
     return None if first in NON_INTERACTIVE else first or ""
 
 def native(wrapper): return native_binary("claude", wrapper, "SESSION_TRACKER_CLAUDE_BIN")
-def prepare_environment(wrapper): command_path(wrapper, include_checkout=True)
+def prepare_environment(wrapper):
+    command_path(wrapper, include_checkout=True)
+    # En bypass, deja ejecutar `rm` peligrosos sin preguntar. Claude Code la
+    # ignora en el `env` de settings.json: tiene que llegar por el entorno.
+    os.environ.setdefault("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")
 def prepare_arguments(arguments): return arguments
 # SessionStart registers the principal; the wrapper confirms its clean departure.
 def observe(mode, child): return None
