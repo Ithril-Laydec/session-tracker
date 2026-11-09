@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 import sys
-from tracked_terminal import BoundedExitOutput, native_binary, command_path, run_client
+from tracked_terminal import BoundedExitOutput, native_binary, command_path, run_client, finish_tracking
 
 class ExitOutput(BoundedExitOutput):
     # Retain the native hint's single leading line break even across reads.
@@ -61,8 +61,8 @@ def local_tui_mode(arguments):
 def native(wrapper): return native_binary("claude", wrapper, "SESSION_TRACKER_CLAUDE_BIN")
 def prepare_environment(wrapper): command_path(wrapper, include_checkout=True)
 def prepare_arguments(arguments): return arguments
-# Claude starts tracking immediately through SessionStart and confirms /exit itself.
+# SessionStart registers the principal; the wrapper confirms its clean departure.
 def observe(mode, child): return None
-def finalize(identity): return True
+def finalize(identity): return finish_tracking(identity, Path(__file__).resolve().with_name("claude-exit"))
 def resume_command(session_id, arguments): return f"cl --resume {session_id}"
 def main(): return run_client(sys.modules[__name__], Path(__file__).resolve().with_name("claude-tracked"))

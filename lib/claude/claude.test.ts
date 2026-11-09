@@ -125,8 +125,9 @@ test("Claude lifecycle preserves crash recovery, excludes children and only expl
   fixture(async (env, hook) => {
     const path = defaultClaudeStorePath(env)
     await hook("SessionStart")
-    expect(listClaudeRecoverySessions(path)).toHaveLength(1)
+    expect(listClaudeRecoverySessions(path)).toHaveLength(0)
     await hook("UserPromptSubmit")
+    expect(listClaudeRecoverySessions(path)).toHaveLength(1)
     await hook("Stop")
     await hook("SessionEnd", { reason: "other" })
     expect(listClaudeRecoverySessions(path)).toHaveLength(1)

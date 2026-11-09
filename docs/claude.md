@@ -45,9 +45,17 @@ sessions update on their next hook, for example after a resume.
 - `SessionStart` records an open terminal while preserving organization.
 - Ordinary user input reopens organization. Tracker slash commands preserve it
   until their local action runs, so `/keep` retains an archived/stashed state.
-- `/exit` (`SessionEnd` reason `prompt_input_exit`) closes terminal intent.
-- Other ends, signals and crashes preserve recovery intent. Runtime snapshots
-  stop appearing once their verified process exits.
+- A normal quit (`SessionEnd` reason `prompt_input_exit`) closes terminal intent.
+  `/resume`, `/clear` and logout also close the departing conversation. A new
+  root in the same process retires the previous root even if its end hook was
+  lost; late tool/Stop events cannot resurrect it or remove the new snapshot.
+- An explicit end can complete an earlier ambiguous end. The wrapper confirms
+  closure after a clean exit with Ctrl+D, `/exit`, or the Ctrl+C that actually
+  ends the client, even if its hook failed. Interrupting a response keeps the
+  terminal open. Another verified live instance of the same conversation
+  preserves its open intent until that instance also leaves.
+- Ambiguous ends, external signals and crashes preserve recovery intent.
+  Runtime snapshots stop appearing once their verified process exits.
 - `archive` and `stash` save organization and close terminal intent before
   signaling the verified principal Claude process. `keep` preserves organization
   and leaves terminal intent open before the same exit.
@@ -89,6 +97,14 @@ They include `claudeHome` and `claudeStorePath` so `ws-restore` can restore the
 same native client configuration. Recovery and desktop code share these snapshots;
 there is no persistent watcher or heartbeat daemon. Snapshot process IDs are checked
 against boot ID and `/proc` start ticks before use.
+
+`ws-restore` excludes tracked sessions confirmed to be empty, including old
+startup-only entries without a native transcript. It leaves those metadata rows
+untouched. Recorded activity is sufficient for recovery even if a crash prevented
+the transcript from flushing. A resumed conversation with no new activity can
+instead qualify through its native principal transcript. This check reads a
+bounded prefix for message envelopes only; uncertain or unreadable transcripts
+remain eligible rather than losing a potentially real conversation.
 
 `st --claude-store PATH` reads an alternate sidecar. Opening its conversations is
 allowed only when it matches the configured `CLAUDE_TRACKER_STORE`/`CLAUDE_CONFIG_DIR`,
@@ -160,8 +176,8 @@ directory and rejects unverifiable/custom transcript paths.
 
 `claude-tracked` and `codex-tracked` share `bin/tracked_terminal.py` for output
 relay, process-bound summary validation and exact terminal restoration. Native
-CLI mode detection, native footer recognition and Codex bootstrap/finalizer stay in small
-adapters. Claude print/help/version and administrative subcommands pass directly
+CLI mode detection, native footer recognition and client finalization stay in small
+adapters; only Codex needs a bootstrap observer. Claude print/help/version and administrative subcommands pass directly
 to its native binary without PTY supervision or injected Codex flags.
 
 After a manual archive, the wrapper prints `Archived.`; auto-archive prints
@@ -177,6 +193,12 @@ when its ID matches the verified summary, including its single leading line brea
 Cursor cleanup is preserved, as are
 stderr, unknown trailing diagnostics and hints without a verified matching owner.
 Active TUI output streams unchanged.
+
+After a normal exit, `bin/claude-exit` verifies the departed process's boot ID,
+start ticks and runtime before saving closure. It preserves organization,
+priority, placement, `/keep`, and Claude's native exit footer. A failed save
+produces a warning after terminal cleanup. This confirmation requires a launcher
+started after the update; hooks are loaded afresh on their next event.
 
 Hooks only save summary metadata before signaling the verified native process;
 they never print into the TUI. The waiting wrapper restores the terminal before

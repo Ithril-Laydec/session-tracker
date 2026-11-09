@@ -1,4 +1,5 @@
 import { claudeThreadColor } from "./thread-color"
+import { hasOtherLiveClaudeSession, isExplicitClaudeEnd, withClaudeTerminalLock } from "./terminal"
 import {
   autoArchiveDecision,
   commitAutoArchive,
@@ -185,7 +186,7 @@ export async function handleClaudeHook(
     }
   }
   let exitAfterSave = false
-  await withFileLock(paths.lock, async () => {
+  const update = async () => {
     const rawRuntime = await readRuntimeJSON(paths.state)
     const verified = verifiedClaudeRuntime(rawRuntime, binding)
     const current = verified?.sessionID === id ? verified : undefined
@@ -198,11 +199,18 @@ export async function handleClaudeHook(
     if (current?.closedExplicitly || current?.exitIntent === "keep") return
     if (
       current?.ended &&
-      !["SessionStart", "UserPromptSubmit"].includes(
+      !["SessionStart", "UserPromptSubmit", "SessionEnd"].includes(
         String(input.hook_event_name),
       )
     )
       return
+    const starting =
+      (input.hook_event_name === "SessionStart" && input.source !== "compact") ||
+      input.hook_event_name === "UserPromptSubmit"
+    const ending = input.hook_event_name === "SessionEnd"
+    // A late tool/Stop event from the root we left must not replace the active
+    // root's runtime or reopen its terminal intent.
+    if (verified && !current && !starting && !ending) return
     const transcriptPath = await principalTranscript(
       input.transcript_path,
       id,
@@ -236,7 +244,20 @@ export async function handleClaudeHook(
       !childEvent && input.hook_event_name !== "SessionEnd" && transcriptPath
         ? await readClaudeTranscriptTitle(transcriptPath, id)
         : undefined
+    const explicitEnd = ending && isExplicitClaudeEnd(input.reason)
+    const departing = explicitEnd ? id
+      : starting && verified && !current && verified.exitIntent !== "keep" ? verified.sessionID
+      : undefined
+    const closeDeparting = departing !== undefined && !await hasOtherLiveClaudeSession(
+      directory, store, departing, binding, options.alive ?? bindingAlive,
+    )
     let entry = mutateClaude(store, (db) => {
+      // A new root in this process proves that the previous one was left, even
+      // if its SessionEnd hook was lost. Preserve other live owners of that root.
+      if (closeDeparting && departing !== id) {
+        const previous = getEntry(db, departing!)
+        if (previous) putEntry(db, { ...previous, terminal: "closed" })
+      }
       const previous = getEntry(db, id)
       if (childEvent) {
         if (!previous || previous.terminal === "closed") return
@@ -244,15 +265,11 @@ export async function handleClaudeHook(
         putEntry(db, row)
         return row
       }
-      if (input.hook_event_name === "SessionEnd") {
-        if (previous && input.reason === "prompt_input_exit")
+      if (ending) {
+        if (previous && closeDeparting)
           putEntry(db, { ...previous, terminal: "closed" })
         return previous
       }
-      const starting =
-        (input.hook_event_name === "SessionStart" &&
-          input.source !== "compact") ||
-        input.hook_event_name === "UserPromptSubmit"
       if (previous?.terminal === "closed" && !starting) return
       // Slash commands expand after UserPromptSubmit; keep must preserve organization.
       // Inspect only the command name transiently; never store prompt text.
@@ -295,16 +312,20 @@ export async function handleClaudeHook(
       putEntry(db, row)
       return row
     })
-    if (input.hook_event_name === "SessionEnd") {
-      if (current)
+    if (ending) {
+      if (current) {
         await writeRuntimeJSON(paths.state, {
           ...current,
+          claudeStorePath: store,
           ended: true,
+          endReason: explicitEnd ? input.reason
+            : record(rawRuntime) && isExplicitClaudeEnd(rawRuntime.endReason) ? rawRuntime.endReason : "other",
           autoArchiveTurnID: undefined,
           autoArchiveUserID: undefined,
           autoArchiveAssistantID: undefined,
         })
-      await unlink(paths.snapshot).catch(() => {})
+        await unlink(paths.snapshot).catch(() => {})
+      }
       await notifyCatalogChange(directory)
       return
     }
@@ -321,6 +342,7 @@ export async function handleClaudeHook(
       schemaVersion: 1,
       sessionID: id,
       binding,
+      claudeStorePath: store,
       opened: true,
       ...state,
       turnID:
@@ -421,7 +443,12 @@ export async function handleClaudeHook(
       observedAt: now,
     })
     await notifyCatalogChange(directory)
-  })
+  }
+  await withFileLock(paths.lock, () =>
+    ["SessionStart", "UserPromptSubmit", "SessionEnd"].includes(String(input.hook_event_name))
+      ? withClaudeTerminalLock(directory, store, update)
+      : update(),
+  )
   if (exitAfterSave)
     await (options.exit ?? ((value) => requestBoundExit(value, "Claude")))(
       binding,
@@ -440,7 +467,7 @@ export async function commandClaude(
   if (!binding || !(await ports.alive(binding))) return false
   const directory = runtimeDirectory(env)
   const paths = clientRuntimePaths(directory, "claude", binding)
-  await withFileLock(paths.lock, async () => {
+  await withFileLock(paths.lock, () => withClaudeTerminalLock(directory, defaultClaudeStorePath(env), async () => {
     const snapshot = await Bun.file(paths.snapshot).json()
     if (
       snapshot.process.pid !== binding.process.pid ||
@@ -461,6 +488,7 @@ export async function commandClaude(
       schemaVersion: 1,
       sessionID: summary.sessionID,
       binding,
+      claudeStorePath: defaultClaudeStorePath(env),
       opened: true,
       activity: "stopped",
       pendingQuestions: [],
@@ -474,7 +502,7 @@ export async function commandClaude(
     })
     await unlink(paths.snapshot)
     await notifyCatalogChange(directory)
-  })
+  }))
   // Release the lock before signaling: SessionEnd hooks may need the same lock.
   if (await ports.alive(binding)) await ports.exit(binding)
   return true

@@ -154,7 +154,8 @@ test("Claude interactive alias and option values preserve argv, literal prompts,
       childDead: true,
       cleanup: true,
     })
-    expect(actual.finish).toBeNull()
+    expect(actual.finish.targetDead).toBe(true)
+    expect(actual.privateOutput).toBe(false)
   }
   expect(runPTY("resize", [], options).result.exact).toBe(true)
 })
@@ -166,17 +167,50 @@ test("Claude wrapper restores terminal after crashes/signals and flushes old key
     "wait",
     "queued-input",
     "queued-input-signal",
+    "external-zero",
   ]) {
     const actual = runPTY(mode, [], options)
     expect(actual.result.exact).toBe(true)
     expect(actual.result.cleanup).toBe(true)
     expect(actual.result.childDead).toBe(true)
+    expect(actual.finish !== null).toBe(mode === "queued-input")
     if (mode.startsWith("queued-input")) {
       expect(actual.queuedInput).toBe("")
       expect(actual.nextInput).toBe("next shell command\n")
     }
   }
 })
+
+test.each(["ctrl-d", "ctrl-c"])("Claude %s confirms closure only after its native child exits", (mode) => {
+  const actual = runPTY(mode, [], options)
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.finish.targetDead).toBe(true)
+  expect(actual.finish.parent).toBe(actual.wrapperPID)
+  expect(actual.finish.args[0]).toBe(String(actual.nativePID))
+  expect(actual.finish.args[1]).toMatch(/^\d+$/)
+  expect(actual.finish.args[2]).toBe(actual.finish.boot)
+  expect(actual.finish.tty).toEqual([false, false, false])
+  expect(actual.finish.stdinEof).toBe(true)
+  expect(actual.interrupted).toBe(mode === "ctrl-c")
+  expect(actual.privateOutput).toBe(false)
+  expect(actual.closeWarning).toBe(false)
+  expect(actual.output).not.toContain("cl --resume")
+})
+
+test.each([{ missingExitHelper: true }, { failingExitHelper: true }])("Claude reports failed closure without corrupting its terminal (%j)", (failure) => {
+  const actual = runPTY("normal", [], { ...options, ...failure })
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.closeWarning).toBe(true)
+  expect(actual.privateOutput).toBe(false)
+})
+
+test("Claude stops and reaps a hanging finalizer before returning the terminal", () => {
+  const actual = runPTY("normal", [], { ...options, hangingExitHelper: true })
+  expect(actual.result).toEqual({ exact: true, status: 0, childDead: true, cleanup: true })
+  expect(actual.finishDead).toBe(true)
+  expect(actual.closeWarning).toBe(true)
+  expect(actual.privateOutput).toBe(false)
+}, 15000)
 
 test("Claude native override and desktop fallback work without a login shell", () => {
   const f = fixture(options)

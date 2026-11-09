@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import signal
-from tracked_terminal import BoundedExitOutput, stop_helper, native_binary, command_path, run_client
+from tracked_terminal import BoundedExitOutput, stop_helper, native_binary, command_path, run_client, finish_tracking
 
 CLIENT = "codex"
 LABEL = "Codex"
@@ -71,17 +71,7 @@ def start_resume_tracking(child):
 
 def finish_session_tracking(identity):
     """Confirm a normal TUI exit without borrowing its terminal or reading input."""
-    helper = None
-    try:
-        helper = subprocess.Popen(
-            [str(Path(__file__).resolve().with_name("codex-exit")), *identity],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return helper.wait(timeout=8) == 0
-    except (OSError, subprocess.TimeoutExpired):
-        stop_helper(helper)
-        return False
+    return finish_tracking(identity, Path(__file__).resolve().with_name("codex-exit"))
 
 
 class ExitOutput(BoundedExitOutput):

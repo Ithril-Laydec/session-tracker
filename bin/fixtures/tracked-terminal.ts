@@ -107,7 +107,7 @@ print('private bootstrap error',file=sys.stderr,flush=True)
 if os.environ.get('TRACKER_TEST_HANGING_HELPER')=='1':
     while True: signal.pause()
 `, { mode: 0o700 })
-  if (!missingExitHelper) writeFileSync(join(home, "codex-exit"), `#!/usr/bin/env python3
+  if (!missingExitHelper) writeFileSync(join(home, `${client}-exit`), `#!/usr/bin/env python3
 import os, sys, json, signal
 pid=int(sys.argv[1])
 try: os.kill(pid,0); dead=False
@@ -117,7 +117,7 @@ with open(os.environ['TRACKER_TEST_EXIT'],'w') as out:
     json.dump({'args':sys.argv[1:],'pid':os.getpid(),'parent':os.getppid(),'targetDead':dead,'boot':boot,
         'tty':[os.isatty(fd) for fd in (0,1,2)],'stdinEof':os.read(0,1)==b''},out)
 from pathlib import Path
-state_path=Path(os.environ['XDG_RUNTIME_DIR'])/'opencode-session-tracker-v2'/('.codex-%s-%s.state' % (sys.argv[1],sys.argv[2]))
+state_path=Path(os.environ['XDG_RUNTIME_DIR'])/'opencode-session-tracker-v2'/('.%s-%s-%s.state' % (os.environ['TRACKER_TEST_CLIENT'],sys.argv[1],sys.argv[2]))
 if state_path.exists() and os.environ['TRACKER_TEST_EXIT_FAILURE']=='0':
     state=json.loads(state_path.read_text());state['closedExplicitly']=True
     state_path.write_text(json.dumps(state))

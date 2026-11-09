@@ -28,6 +28,21 @@ def stop_helper(observer):
         pass
 
 
+def finish_tracking(identity, helper_path):
+    """Confirm a clean native exit privately, with a bounded helper lifetime."""
+    helper = None
+    try:
+        helper = subprocess.Popen(
+            [str(helper_path), *identity],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return helper.wait(timeout=8) == 0
+    except (OSError, subprocess.TimeoutExpired):
+        stop_helper(helper)
+        return False
+
+
 def child_identity(child):
     """Keep the identity while /proc still exists; hooks bind their state to it."""
     try:
