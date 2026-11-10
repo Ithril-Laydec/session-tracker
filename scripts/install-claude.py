@@ -12,7 +12,12 @@ settings = home / "settings.json"
 value = json.loads(settings.read_text()) if settings.exists() else {}
 command = shlex.quote(shutil.which("bun") or str(Path.home() / ".bun/bin/bun")) + " " + shlex.quote(str(root / "bin/claude-hook.ts"))
 hooks = value.setdefault("hooks", {})
-for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult", "PreCompact", "SubagentStart", "SubagentStop"]:
+# PermissionRequest is retired: any hook on it makes Claude Code void
+# CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS. Notification's
+# permission_prompt already reports the asking state.
+RETIRED = ["PermissionRequest"]
+for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult", "PreCompact", "SubagentStart", "SubagentStop"] + RETIRED:
+    if event in RETIRED and event not in hooks: continue
     groups = hooks.setdefault(event, [])
     # Replace only our own registrations; rerunning never adds duplicates.
     def owns_hook(hook):
@@ -24,6 +29,9 @@ for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "P
     for group in groups:
         group["hooks"] = [hook for hook in group.get("hooks", []) if not owns_hook(hook)]
     groups[:] = [group for group in groups if group.get("hooks")]
+    if event in RETIRED:
+        if not groups: del hooks[event]
+        continue
     hook = {"type": "command", "command": command, "timeout": 5}
     # Claude flushes the final transcript after synchronous Stop hooks return.
     # Background execution lets the tracker verify that persisted final safely.

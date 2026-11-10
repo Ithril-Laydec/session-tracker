@@ -105,3 +105,13 @@ test("child background publication cannot clear a principal permission without a
     toolIDs: { Read: "root-call" },
   })
 })
+
+test("permission prompts are tracked from Notification alone, without a PermissionRequest hook", () => {
+  for (const outcome of ["PostToolUse", "PostToolUseFailure"]) {
+    const step = fixture()
+    step("UserPromptSubmit")
+    expect(step("PreToolUse", { tool_name: "Bash", tool_use_id: "call" }).activity).toBe("working")
+    expect(step("Notification", { notification_type: "permission_prompt" }).activity).toBe("asking")
+    expect(step(outcome, { tool_name: "Bash", tool_use_id: "call" }).activity).toBe("working")
+  }
+})

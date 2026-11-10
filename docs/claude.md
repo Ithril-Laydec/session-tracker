@@ -15,7 +15,13 @@ includes `StopFailure`, `PostToolBatch`, MCP elicitation and
 Claude Code version supporting those events. Start a new terminal client after
 installation. `bin/claude-tracked --dangerously-skip-permissions` launches the
 installed Claude binary with tracker commands in PATH and the same terminal
-supervisor used by Codex; it does not start a daemon.
+supervisor used by Codex; it does not start a daemon. The launcher also sets
+`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` unless already defined.
+
+The installer deliberately registers no `PermissionRequest` hook and removes the
+one older versions installed: Claude Code voids that variable whenever any
+`PermissionRequest` hook is configured. Pending approvals are observed through the
+`Notification` hook's `permission_prompt` instead.
 
 Claude offers no native attachment metadata API equivalent to Codex. Tracker
 organization, terminal intent, priorities and recovery placement therefore live

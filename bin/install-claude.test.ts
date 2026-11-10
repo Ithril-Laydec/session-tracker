@@ -58,6 +58,64 @@ test("Claude installer preserves existing hooks/settings, backs up once and is i
   }
 })
 
+test("Claude installer retires its PermissionRequest hook so EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS stays effective", async () => {
+  const home = await mkdtemp(join(tmpdir(), "claude-install-")),
+    config = join(home, "claude")
+  try {
+    await mkdir(config)
+    const tracker = `/home/u/.bun/bin/bun ${join(import.meta.dir, "claude-hook.ts")}`
+    await writeFile(
+      join(config, "settings.json"),
+      JSON.stringify({
+        hooks: {
+          PermissionRequest: [
+            { matcher: "*", hooks: [{ type: "command", command: tracker, timeout: 5 }] },
+            { matcher: "Bash", hooks: [{ type: "command", command: "echo foreign" }] },
+          ],
+        },
+      }),
+    )
+    const result = spawnSync(
+      "python3",
+      [join(import.meta.dir, "../scripts/install-claude.py")],
+      { env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config }, encoding: "utf8" },
+    )
+    expect(result.status).toBe(0)
+    const settings = JSON.parse(await readFile(join(config, "settings.json"), "utf8"))
+    expect(settings.hooks.PermissionRequest).toEqual([
+      { matcher: "Bash", hooks: [{ type: "command", command: "echo foreign" }] },
+    ])
+    expect(settings.hooks.Notification[0].hooks[0].command).toContain("bin/claude-hook.ts")
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test("Claude installer drops an emptied PermissionRequest event entirely", async () => {
+  const home = await mkdtemp(join(tmpdir(), "claude-install-")),
+    config = join(home, "claude")
+  try {
+    await mkdir(config)
+    const tracker = `/home/u/.bun/bin/bun ${join(import.meta.dir, "claude-hook.ts")}`
+    await writeFile(
+      join(config, "settings.json"),
+      JSON.stringify({
+        hooks: { PermissionRequest: [{ matcher: "*", hooks: [{ type: "command", command: tracker }] }] },
+      }),
+    )
+    const result = spawnSync(
+      "python3",
+      [join(import.meta.dir, "../scripts/install-claude.py")],
+      { env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: config }, encoding: "utf8" },
+    )
+    expect(result.status).toBe(0)
+    const settings = JSON.parse(await readFile(join(config, "settings.json"), "utf8"))
+    expect(settings.hooks.PermissionRequest).toBeUndefined()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test("shared archive/stash/keep commands terminate only their verified temporary Claude ancestor", async () => {
   const { copyFile, chmod } = await import("node:fs/promises")
   const { listClaudeEntries } = await import("../lib/claude/store")
