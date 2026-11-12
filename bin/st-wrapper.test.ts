@@ -185,6 +185,28 @@ describe("st shell handoff", () => {
     expect(output.launch).toEqual([])
   })
 
+  test("Claude handoff attaches a background conversation and resumes any other", async () => {
+    const f = await fixture()
+    const id = "7d24ff4d-1f09-4d6a-9b73-151ad1159c5e"
+    const claude = { SESSION_TRACKER_CLAUDE_LAUNCHER: f.launcher }
+    const attached = await f.result(f.spawn(`${id}\0${f.project}\0claude\0\0\0bg7d24ff\0`, [], claude))
+    expect(attached.exitCode).toBe(0)
+    expect(attached.launch.slice(3)).toEqual(["attach", "bg7d24ff"])
+    const resumed = await f.result(f.spawn(`${id}\0${f.project}\0claude\0\0\0`, [], claude))
+    expect(resumed.exitCode).toBe(0)
+    expect(resumed.launch.slice(3)).toEqual(["--dangerously-skip-permissions", "--resume", id])
+    expect(resumed.launch[0]).toBe(f.project)
+  })
+
+  test("attach data for another client or with an unsafe job cannot launch", async () => {
+    const f = await fixture()
+    for (const data of [`ses_1\0${f.project}\0codex\0\0\0job\0`, `ses_1\0${f.project}\0claude\0\0\0a b\0`, `ses_1\0${f.project}\0claude\0\0\0\0`]) {
+      const output = await f.result(f.spawn(data, [], { SESSION_TRACKER_CLAUDE_LAUNCHER: f.launcher, SESSION_TRACKER_CODEX_LAUNCHER: f.launcher }))
+      expect(output.exitCode).toBe(1)
+      expect(output.launch).toEqual([])
+    }
+  })
+
   test("qualified OpenCode handoff retains the original personal launcher behavior", async () => {
     const f = await fixture()
     const output = await f.result(f.spawn(`ses_123\0${f.project}\0opencode\0`))

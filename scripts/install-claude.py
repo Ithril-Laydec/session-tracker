@@ -16,7 +16,7 @@ hooks = value.setdefault("hooks", {})
 # CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS. Notification's
 # permission_prompt already reports the asking state.
 RETIRED = ["PermissionRequest"]
-for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult", "PreCompact", "SubagentStart", "SubagentStop"] + RETIRED:
+for event in ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "StopFailure", "PostToolBatch", "Elicitation", "ElicitationResult", "PreCompact", "SubagentStart", "SubagentStop", "CwdChanged"] + RETIRED:
     if event in RETIRED and event not in hooks: continue
     groups = hooks.setdefault(event, [])
     # Replace only our own registrations; rerunning never adds duplicates.

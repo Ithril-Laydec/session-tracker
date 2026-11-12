@@ -13,6 +13,7 @@ import {
   saveClaudeRecoveryInfoResult,
 } from "./recovery"
 import { defaultClaudeStorePath } from "./paths"
+import { claudeAttachTarget } from "./background"
 import { loadListing } from "../listing"
 import { parseSnapshot } from "../desktop"
 import { sessionKey, sessionRef } from "../client"
@@ -387,4 +388,93 @@ test("Claude transcript titles are read only from the principal transcript", () 
     await writeFile(foreign, JSON.stringify({ type: "ai-title", aiTitle: "Foreign", sessionId: "session-one" }) + "\n")
     await hook("SessionStart", { transcript_path: foreign })
     expect(listClaudeEntries(defaultClaudeStorePath(env))[0]!.title).toBe("Claude · project")
+  }))
+
+test("a background fork is listed with its source, named by its job and follows Claude after a directory change", () =>
+  fixture(async (env, hook) => {
+    const store = defaultClaudeStorePath(env)
+    const job = join(env.CLAUDE_CONFIG_DIR!, "jobs", "fork-one")
+    await mkdir(job, { recursive: true })
+    const state = (extra: Record<string, unknown> = {}) => writeFile(join(job, "state.json"), JSON.stringify({
+      sessionId: "fork-one", forkSessionId: "fork-one", forkParentSessionId: "session-one",
+      name: "Source topic ⑂", nameSource: "auto", intent: "private prompt", ...extra,
+    }))
+    await state()
+    const forkBinding = { ...binding, process: { ...binding.process, pid: 654 } }
+    const fork = (event: string, extra: Record<string, unknown> = {}, background = true) =>
+      handleClaudeHook(
+        { session_id: "fork-one", cwd: "/repo/main", hook_event_name: event, ...extra },
+        {
+          env: background ? { ...env, CLAUDE_CODE_SESSION_KIND: "bg", CLAUDE_JOB_DIR: job } : env,
+          binding: async () => forkBinding,
+          now: () => 2000,
+        },
+      )
+    const row = () => listClaudeEntries(store).find((entry) => entry.sessionID === "fork-one")!
+    await hook("SessionStart", { cwd: "/repo/worktree" })
+    await fork("SessionStart")
+    expect(row()).toMatchObject({ directory: "/repo/worktree", title: "Source topic ⑂", titleSource: "ai", backgroundJob: "fork-one" })
+    expect(JSON.stringify(row())).not.toContain("private prompt")
+    // Claude still reports its own placement: the row stays with its source.
+    await fork("UserPromptSubmit")
+    expect(row().directory).toBe("/repo/worktree")
+    await fork("CwdChanged", { old_cwd: "/repo/main", new_cwd: "/repo/other" })
+    expect(row()).toMatchObject({ directory: "/repo/other", lastActivityAt: 2000 })
+    expect(row().forkStartDirectory).toBeUndefined()
+    // Once Claude moved, returning to the first directory is a real choice.
+    await fork("CwdChanged", { old_cwd: "/repo/other", new_cwd: "/repo/main" })
+    expect(row().directory).toBe("/repo/main")
+    await state({ name: "Renamed", nameSource: "user" })
+    await fork("Stop")
+    expect(row()).toMatchObject({ title: "Renamed", titleSource: "custom" })
+    // Resumed in a terminal, it is no longer a background session.
+    await fork("SessionStart", {}, false)
+    expect(row().backgroundJob).toBeUndefined()
+    expect(row().title).toBe("Renamed")
+  }))
+
+test("a job record that is foreign, outside the Claude home or without a tracked source establishes nothing", () =>
+  fixture(async (env) => {
+    const store = defaultClaudeStorePath(env)
+    const jobs = join(env.CLAUDE_CONFIG_DIR!, "jobs")
+    const outside = join(env.HOME!, "elsewhere", "fork-one")
+    await mkdir(join(jobs, "other"), { recursive: true })
+    await mkdir(join(jobs, "fork-one"), { recursive: true })
+    await mkdir(outside, { recursive: true })
+    const record = { sessionId: "fork-one", forkSessionId: "fork-one", forkParentSessionId: "untracked", name: "Job name" }
+    await writeFile(join(jobs, "other", "state.json"), JSON.stringify({ ...record, sessionId: "other", name: "Foreign" }))
+    await writeFile(join(outside, "state.json"), JSON.stringify(record))
+    await writeFile(join(jobs, "fork-one", "state.json"), JSON.stringify(record))
+    const start = (session: string, directory: string, kind = "bg") =>
+      handleClaudeHook(
+        { session_id: session, cwd: "/repo/main", hook_event_name: "SessionStart" },
+        {
+          env: { ...env, CLAUDE_CODE_SESSION_KIND: kind, CLAUDE_JOB_DIR: directory },
+          binding: async () => ({ ...binding, process: { ...binding.process, pid: session.length } }),
+          now: () => 1,
+        },
+      )
+    await start("fork-a", join(jobs, "other"))
+    await start("fork-bb", outside)
+    await start("fork-ccc", join(jobs, "fork-one"), "interactive")
+    for (const entry of listClaudeEntries(store))
+      expect(entry).toMatchObject({ directory: "/repo/main", title: "Claude · main" })
+    expect(listClaudeEntries(store).some((entry) => entry.backgroundJob)).toBe(false)
+    await start("fork-one", join(jobs, "fork-one"))
+    expect(listClaudeEntries(store).find((entry) => entry.sessionID === "fork-one"))
+      .toMatchObject({ directory: "/repo/main", title: "Job name", backgroundJob: "fork-one" })
+  }))
+
+test("a background conversation is attached while Claude keeps its job and resumed afterwards", () =>
+  fixture(async (env) => {
+    const job = join(env.CLAUDE_CONFIG_DIR!, "jobs", "abc12345")
+    expect(claudeAttachTarget({ backgroundJob: "abc12345" }, env)).toBeUndefined()
+    await mkdir(job, { recursive: true })
+    await writeFile(join(job, "state.json"), "{}")
+    expect(claudeAttachTarget({ backgroundJob: "abc12345" }, env)).toBe("abc12345")
+    expect(claudeAttachTarget({}, env)).toBeUndefined()
+    expect(claudeAttachTarget({ backgroundJob: "../abc12345" }, env)).toBeUndefined()
+    expect(resumeCommand({ client: "claude", sessionID: "native", attach: "abc12345" })).toEqual(["claude-tracked", "attach", "abc12345"])
+    expect(resumeCommand({ client: "claude", sessionID: "native" })).toEqual(["claude-tracked", "--dangerously-skip-permissions", "--resume", "native"])
+    expect(() => resumeCommand({ client: "claude", sessionID: "native", attach: "a b" })).toThrow()
   }))

@@ -15,6 +15,14 @@ export interface ClaudeEntry extends RootCatalogRow {
   client: "claude"
   /** Origin of a native Claude title; a custom title is never downgraded to an AI one. */
   titleSource?: "custom" | "ai"
+  /** Claude job id while the conversation was last seen running in the background. */
+  backgroundJob?: string
+  /**
+   * Where Claude placed a background fork when that differs from its source's
+   * directory. The row stays under the source's directory while Claude still
+   * reports this one, and follows Claude again after the first real change.
+   */
+  forkStartDirectory?: string
   recovery?: RecoveryInfo
 }
 export function mutateClaude<T>(path: string, action: (db: Database) => T): T {

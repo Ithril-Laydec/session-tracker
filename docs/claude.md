@@ -11,7 +11,7 @@ The installer merges its own hooks into `${CLAUDE_CONFIG_DIR:-~/.claude}/setting
 preserves unrelated settings and hooks, and keeps the first settings backup beside
 that file. Run it again after moving the checkout. The current hook registration
 includes `StopFailure`, `PostToolBatch`, MCP elicitation and
-`SubagentStart`/`SubagentStop` events; use a current
+`SubagentStart`/`SubagentStop` events and `CwdChanged`; use a current
 Claude Code version supporting those events. Start a new terminal client after
 installation. `bin/claude-tracked --dangerously-skip-permissions` launches the
 installed Claude binary with tracker commands in PATH and the same terminal
@@ -123,6 +123,34 @@ hook payload or transcript contents, are appended to
 
 Tests use temporary databases, fake process readers, mocked desktop ports and
 short-lived fixture processes. They never invoke i3/kitty against the desktop.
+
+## Background sessions and forks
+
+`/fork` and `claude --bg` run a conversation under Claude's daemon instead of a
+terminal. Their hooks carry `CLAUDE_CODE_SESSION_KIND=bg` and `CLAUDE_JOB_DIR`;
+the tracker trusts that job record only when it lies under the configured
+Claude home and names the hook's conversation. It reads the job's name and fork
+lineage, never its intent, detail or prompt text.
+
+- The job name (`… ⑂` for a fork) titles the row from its first hook, before
+  Claude has written a transcript. Native transcript titles still take
+  precedence once they exist.
+- Claude starts a background fork of a linked worktree in the repository's main
+  checkout. A new fork whose source conversation is tracked is listed under the
+  source's directory while Claude keeps reporting that first placement
+  (`forkStartDirectory`). The first different directory Claude reports, through
+  `CwdChanged` (`/cd`) or any later hook, becomes the row's directory and ends
+  that hold. The tracker cannot move the session itself: until `/cd`, its tools
+  still run where Claude placed it.
+- `backgroundJob` records the job id while hooks come from a background
+  process, and is dropped by the first hook of an ordinary terminal client.
+  `st` opens such a row with `claude attach <job>` while Claude still keeps the
+  job record, because `--resume` only works for a stopped session; without the
+  record it resumes as usual. `claude-tracked attach` passes straight to the
+  native binary: an attached terminal is a viewer of the daemon's process, not
+  a tracked root.
+
+Re-run `scripts/install-claude.py` after updating to register `CwdChanged`.
 
 ## Selector colors
 

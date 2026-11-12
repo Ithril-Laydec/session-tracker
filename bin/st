@@ -65,7 +65,7 @@ if [[ ! -s "$LAUNCH_FILE" ]]; then exit 0; fi
 mapfile -d '' -t LAUNCH_FIELDS < "$LAUNCH_FILE"
 # mapfile accepts a final unterminated field, so validate the last byte as well.
 LAST_BYTE="$(tail -c 1 -- "$LAUNCH_FILE" | od -An -tu1 | tr -d '[:space:]')"
-if [[ ( ${#LAUNCH_FIELDS[@]} -ne 2 && ${#LAUNCH_FIELDS[@]} -ne 3 && ${#LAUNCH_FIELDS[@]} -ne 5 ) || "$LAST_BYTE" != 0 ||
+if [[ ( ${#LAUNCH_FIELDS[@]} -ne 2 && ${#LAUNCH_FIELDS[@]} -ne 3 && ${#LAUNCH_FIELDS[@]} -ne 5 && ${#LAUNCH_FIELDS[@]} -ne 6 ) || "$LAST_BYTE" != 0 ||
       ! "${LAUNCH_FIELDS[0]}" =~ ^[a-zA-Z0-9_-]+$ ||
       "${LAUNCH_FIELDS[1]}" != /* || ! -d "${LAUNCH_FIELDS[1]}" ||
       ( "${LAUNCH_FIELDS[2]-opencode}" != opencode && "${LAUNCH_FIELDS[2]-opencode}" != codex && "${LAUNCH_FIELDS[2]-opencode}" != claude ) ]]; then
@@ -78,6 +78,12 @@ SESSION_DIRECTORY="${LAUNCH_FIELDS[1]}"
 CLIENT="${LAUNCH_FIELDS[2]-opencode}"
 LOCAL_PROVIDER="${LAUNCH_FIELDS[3]-}"
 LOCAL_MODEL="${LAUNCH_FIELDS[4]-}"
+# A Claude conversation still owned by its background daemon is attached, not resumed.
+ATTACH_JOB="${LAUNCH_FIELDS[5]-}"
+if [[ ${#LAUNCH_FIELDS[@]} -eq 6 && ( "$CLIENT" != claude || ! "$ATTACH_JOB" =~ ^[a-zA-Z0-9_-]+$ ) ]]; then
+  printf 'st: invalid attach data\n' >&2
+  exit 1
+fi
 if [[ -n "$LOCAL_PROVIDER" || -n "$LOCAL_MODEL" ]]; then
   if [[ "$CLIENT" != codex || ( "$LOCAL_PROVIDER" != ollama && "$LOCAL_PROVIDER" != lmstudio ) ||
         ! "$LOCAL_MODEL" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$ ]]; then
@@ -88,7 +94,9 @@ fi
 cd -- "$SESSION_DIRECTORY"
 unlink -- "$LAUNCH_FILE"
 
-if [[ "$CLIENT" == claude ]]; then
+if [[ "$CLIENT" == claude && -n "$ATTACH_JOB" ]]; then
+  run_child "${SESSION_TRACKER_CLAUDE_LAUNCHER:-$SCRIPT_DIR/claude-tracked}" attach "$ATTACH_JOB"
+elif [[ "$CLIENT" == claude ]]; then
   run_child "${SESSION_TRACKER_CLAUDE_LAUNCHER:-$SCRIPT_DIR/claude-tracked}" --dangerously-skip-permissions --resume "$SESSION_ID"
 elif [[ "$CLIENT" == codex ]]; then
   LAUNCHER="${SESSION_TRACKER_CODEX_LAUNCHER:-$SCRIPT_DIR/codex-tracked}"

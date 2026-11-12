@@ -18,6 +18,8 @@ import { defaultCodexDatabasePath } from "../lib/codex/paths"
 import { cycleCodexLifecycle } from "../lib/codex/store"
 import { readCodexEmptySessionIDs } from "../lib/codex/visibility"
 import { changePriorityOrder, priorityJournalPath, projectPriorityIntent, recoverPriorityIntent } from "../lib/priorities"
+import { claudeAttachTarget } from "../lib/claude/background"
+import { listClaudeEntries } from "../lib/claude/store"
 import { assertClaudeResumeStore, assertCodexResumeDatabase, resumeCommand, resumeDirectory } from "../lib/resume"
 import { getCodexRootSession } from "../lib/codex/catalog"
 
@@ -272,8 +274,12 @@ export async function main(args: string[]): Promise<void> {
     assertCodexResumeDatabase(options.codexDatabasePath!)
     if (!native) throw new Error("La conversación Codex ya no existe")
   }
-  if (clientOf(selected) === "claude") assertClaudeResumeStore(options.claudeStorePath!)
-  const command = resumeCommand({ ...selected, localProvider: native?.localProvider, localModel: native?.localModel })
+  let attach: string | undefined
+  if (clientOf(selected) === "claude") {
+    assertClaudeResumeStore(options.claudeStorePath!)
+    attach = claudeAttachTarget(listClaudeEntries(options.claudeStorePath!).find((row) => row.sessionID === selected.sessionID))
+  }
+  const command = resumeCommand({ ...selected, localProvider: native?.localProvider, localModel: native?.localModel, attach })
   // Codex owns its cwd: resuming from here makes it offer the current directory, so no catalog move is needed.
   if (selected.moveDirectory && clientOf(selected) !== "codex") {
     if (clientOf(selected) !== "opencode") throw new Error("Claude no permite trasladar una conversación desde st")
@@ -288,7 +294,7 @@ export async function main(args: string[]): Promise<void> {
   const directory = selected.moveDirectory ? selected.directory : resumeDirectory(selected.directory)
   if (options.launchFile) {
     if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || directory.includes("\0")) throw new Error("Datos de sesión no válidos")
-    await writeFile(options.launchFile, `${selected.sessionID}\0${directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0`, { mode: 0o600 })
+    await writeFile(options.launchFile, `${selected.sessionID}\0${directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0${attach ? `${attach}\0` : ""}`, { mode: 0o600 })
   } else {
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
     const invocation = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${command.map(quote).join(" ")}`

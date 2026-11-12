@@ -47,6 +47,7 @@ import { withFileLock } from "../file-lock"
 import { notifyCatalogChange } from "../catalog-events"
 import { claudeHome, defaultClaudeStorePath } from "./paths"
 import { mutateClaude, getEntry, putEntry, type ClaudeEntry } from "./store"
+import { readClaudeBackgroundJob } from "./background"
 import {
   readClaudeTranscriptTitle,
   type ClaudeTranscriptTitle,
@@ -81,7 +82,10 @@ export function findClaudeBinding(
 export function claudeInstance(binding: ClientBinding) {
   return clientRuntimeInstance("claude", binding)
 }
-/** Hook title (/rename) > transcript custom > transcript AI > previous > fallback. */
+/**
+ * Hook title (/rename) > transcript custom > transcript AI > previous > fallback.
+ * A background job's own name stands in for a transcript that is not written yet.
+ */
 function claudeTitle(
   hookTitle: unknown,
   transcript: ClaudeTranscriptTitle | undefined,
@@ -140,6 +144,7 @@ export async function handleClaudeHook(
     "PreCompact",
     "SubagentStart",
     "SubagentStop",
+    "CwdChanged",
   ]
   if (!allowed.includes(String(input.hook_event_name))) return
   if (
@@ -154,7 +159,14 @@ export async function handleClaudeHook(
     instanceID = claudeInstance(binding),
     store = defaultClaudeStorePath(env),
     id = input.session_id,
-    now = (options.now ?? Date.now)()
+    now = (options.now ?? Date.now)(),
+    // /cd reports its destination separately from the base hook cwd.
+    cwd =
+      input.hook_event_name === "CwdChanged" &&
+      typeof input.new_cwd === "string" &&
+      isAbsolute(input.new_cwd)
+        ? input.new_cwd
+        : input.cwd
   const paths = clientRuntimePaths(directory, "claude", binding)
   let awaitedTurn: { turnID?: string; pendingTurnID: string } | undefined
   // Native synchronous Stop runs before the final JSONL flush. Our installed
@@ -244,6 +256,7 @@ export async function handleClaudeHook(
       !childEvent && input.hook_event_name !== "SessionEnd" && transcriptPath
         ? await readClaudeTranscriptTitle(transcriptPath, id)
         : undefined
+    const job = childEvent ? undefined : await readClaudeBackgroundJob(env, id)
     const explicitEnd = ending && isExplicitClaudeEnd(input.reason)
     const departing = explicitEnd ? id
       : starting && verified && !current && verified.exitIntent !== "keep" ? verified.sessionID
@@ -284,8 +297,19 @@ export async function handleClaudeHook(
         "Stop",
         "StopFailure",
       ].includes(String(input.hook_event_name))
-      const row = {
-        ...(previous ?? {
+      // Claude starts a background fork of a linked worktree in the main
+      // checkout. List it with its source until Claude reports another cwd.
+      let source: string | undefined
+      if (!previous && job?.parentSessionID) {
+        try { source = getEntry(db, job.parentSessionID)?.directory } catch {}
+      }
+      const { backgroundJob: _job, forkStartDirectory: placed, ...kept } = previous ?? {}
+      const placement =
+        source && source !== cwd ? { directory: source, forkStartDirectory: cwd }
+        : previous && placed === cwd ? { directory: previous.directory, forkStartDirectory: cwd }
+        : { directory: cwd }
+      const row: ClaudeEntry = {
+        ...(previous ? kept as ClaudeEntry : {
           schemaVersion: 1 as const,
           client: "claude" as const,
           sessionID: id,
@@ -294,8 +318,9 @@ export async function handleClaudeHook(
           lastActivityAt: null,
           degraded: false,
         }),
-        directory: input.cwd as string,
-        ...claudeTitle(input.session_title, transcriptTitle, previous, input.cwd as string),
+        ...placement,
+        ...(job ? { backgroundJob: job.short } : {}),
+        ...claudeTitle(input.session_title, transcriptTitle ?? job?.title, previous, cwd),
         ...openTerminalPatch(interaction),
         ...(activityEvent
           ? {

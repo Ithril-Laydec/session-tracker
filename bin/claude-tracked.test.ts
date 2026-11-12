@@ -122,6 +122,7 @@ test("Claude print/help/version/subcommands pass through byte-for-byte without C
     ["install", "latest"],
     ["update"],
     ["agents"],
+    ["attach", "abc12345"],
     ["cloud"],
     ["--dangerously-skip-permissions", "daemon", "status"],
   ]) {

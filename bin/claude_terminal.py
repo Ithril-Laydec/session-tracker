@@ -32,6 +32,8 @@ NON_INTERACTIVE = {
     "cloud", "install", "uninstall", "setup-token", "remote-control", "gateway", "daemon",
     "auto-mode", "logs", "respawn", "rm", "stop", "kill", "self-hosted-runner", "ultrareview",
     "help", "version", "feedback", "purge", "completion", "config",
+    # A background session keeps its own daemon process: attaching is a viewer, not a tracked root.
+    "attach",
 }
 VALUE_OPTIONS = {
     "--model", "--fallback-model", "--agent", "--agents", "--system-prompt", "--system-prompt-file",
