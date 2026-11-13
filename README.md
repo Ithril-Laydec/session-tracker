@@ -701,7 +701,9 @@ bun bin/polybar.ts
 
 Salida de ejemplo: `{"3":{"activity":"working","degraded":false}}`.
 El módulo activo `i3-d9` consume directamente este stream y traduce
-`working/stopped/asking` a sus colores rojo/verde/ámbar. No se escribe un segundo
+`working/stopped/asking` a sus colores rojo/verde/ámbar. Polybar no pinta
+`activity=null` ni `degraded`: ese slot conserva su último color conocido y, si
+no tenía ninguno, queda sin indicador. No se escribe un segundo
 snapshot agregado ni se añade un servicio: el lector vive con el módulo de
 Polybar y se reinicia si termina; primero se retiran sus indicadores antiguos.
 Un stream silencioso es normal y no se reinicia por tiempo. Requiere Linux con
