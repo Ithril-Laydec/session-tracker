@@ -38,12 +38,16 @@ function probeTranscript(path: string, sessionID: string): ConversationEvidence 
 }
 
 /**
- * Recovery eligibility only: keep the historical row and its terminal intent.
+ * Whether `claude --resume` can find this conversation: hooks saw activity or a
+ * native transcript with messages exists. A session opened and closed without a
+ * prompt never gets a transcript, so it is neither listed nor recoverable. The
+ * tracker row itself is kept; uncertain reads stay visible.
+ * Recovery additionally requires open terminal intent.
  * Activity already observed by hooks is enough, including a crash before the
  * transcript flush. Older resumed conversations can instead prove their content
  * through a native principal transcript; uncertain reads remain recoverable.
  */
-export function claudeRecoveryEligibility(defaultHome: string) {
+export function claudeConversationExists(defaultHome: string) {
   const homes = new Map<string, { root: string; folders: string[] } | ConversationEvidence>()
   function nativeEvidence(home: string, sessionID: string): ConversationEvidence {
     if (!isAbsolute(home) || !/^[a-zA-Z0-9_-]+$/.test(sessionID)) return "unknown"
@@ -74,8 +78,12 @@ export function claudeRecoveryEligibility(defaultHome: string) {
     return evidence
   }
   return (entry: ClaudeEntry): boolean => {
-    if (entry.terminal !== "open") return false
     if (entry.lastActivityAt !== null) return true
     return nativeEvidence(entry.recovery?.claudeHome ?? defaultHome, entry.sessionID) !== "empty"
   }
+}
+
+export function claudeRecoveryEligibility(defaultHome: string) {
+  const exists = claudeConversationExists(defaultHome)
+  return (entry: ClaudeEntry): boolean => entry.terminal === "open" && exists(entry)
 }

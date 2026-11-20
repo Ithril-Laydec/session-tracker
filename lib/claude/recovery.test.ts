@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { listClaudeRecoverySessions } from "./recovery"
+import { listClaudeRootSessions } from "./catalog"
 import { listClaudeEntries, mutateClaude, putEntry, type ClaudeEntry } from "./store"
 
 function fixture(run: (f: ReturnType<typeof setup>) => void) {
@@ -103,4 +104,16 @@ test("unreadable, changing-format and oversized Claude transcripts remain recove
   writeFileSync(join(inaccessible, "projects"), "not a directory")
   f.entry("unreadable", { recovery: { claudeHome: inaccessible } })
   expect(f.selected()).toEqual(["malformed", "oversized", "unreadable"])
+}))
+
+test("the st catalog hides Claude rows that can never be resumed, open or closed", () => fixture((f) => {
+  f.entry("never-prompted")
+  f.entry("closed-never-prompted", { terminal: "closed" })
+  f.entry("empty-transcript"); f.transcript("empty-transcript", [])
+  f.entry("recorded", { lastActivityAt: 1 })
+  f.entry("closed-recorded", { terminal: "closed", lastActivityAt: 2 })
+  f.entry("native"); f.transcript("native", [message("native")])
+  expect(listClaudeRootSessions(f.store).map((row) => row.sessionID).sort())
+    .toEqual(["closed-recorded", "native", "recorded"])
+  expect(listClaudeEntries(f.store)).toHaveLength(6)
 }))
