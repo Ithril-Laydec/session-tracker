@@ -15,7 +15,10 @@ class ExitOutput(BoundedExitOutput):
     ) + (b"Resume this session with:",)
 
     def is_footer(self, plain, session_id):
-        match = re.fullmatch(rb"\n?Resume this session with:\nclaude --resume ([a-zA-Z0-9_-]+)\n\s*", plain)
+        # Claude repeats launch flags (e.g. --dangerously-skip-permissions) before --resume.
+        match = re.fullmatch(
+            rb"\n?Resume this session with:\nclaude(?: --?[a-zA-Z0-9][a-zA-Z0-9-]*(?:=\S+| [^\s-]\S*)?)*"
+            rb" --resume ([a-zA-Z0-9_-]+)\n\s*", plain)
         return match is not None and session_id is not None and match[1].decode("ascii") == session_id
 
     def preserved_suffix(self, tail):

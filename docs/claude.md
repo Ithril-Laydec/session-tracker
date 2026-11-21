@@ -224,6 +224,9 @@ Stash/keep retain the resume command and title without claiming an archive.
 
 The shared bounded EOF filter replaces Claude's exact native resume hint only
 when its ID matches the verified summary, including its single leading line break.
+The hint may repeat launch flags before `--resume` (e.g.
+`claude --dangerously-skip-permissions --resume <ID>`); anything after the ID
+keeps the hint unchanged.
 Cursor cleanup is preserved, as are
 stderr, unknown trailing diagnostics and hints without a verified matching owner.
 Active TUI output streams unchanged.

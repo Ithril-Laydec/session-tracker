@@ -39,6 +39,26 @@ for data,replace,target in [(footer,True,session),(end+footer,False,session),
   expect(result.status).toBe(0)
 })
 
+test("Claude recognizes native footers that repeat launch flags before --resume", () => {
+  const result = spawnSync("python3", ["-c", `
+import sys
+sys.dont_write_bytecode=True
+sys.path.insert(0,sys.argv[1])
+from claude_terminal import ExitOutput
+session='${id}'
+end=b'\\x1b[?2004l'
+for command in [b'claude --dangerously-skip-permissions --resume ', b'claude --model opus --resume ']:
+    footer=b'\\nResume this session with:\\r\\n'+command+session.encode()+b'\\r\\n'
+    chunks=[];output=ExitOutput(chunks.append);output.feed(end+footer);output.finish(True,session)
+    assert b''.join(chunks)==end,(command,b''.join(chunks))
+footer=b'\\nResume this session with:\\r\\nclaude --resume '+session.encode()+b' && rm x\\r\\n'
+chunks=[];output=ExitOutput(chunks.append);output.feed(end+footer);output.finish(True,session)
+assert b''.join(chunks)==end+footer
+`, import.meta.dir], { encoding: "utf8" })
+  expect(result.stderr).toBe("")
+  expect(result.status).toBe(0)
+})
+
 test("Claude replaces only its matching native EOF footer and preserves stderr diagnostics", () => {
   for (const mode of ["archive-title-footer", "archive-title-footer-stderr"]) {
     const actual = runPTY(mode, [], options)
@@ -79,7 +99,7 @@ test("Claude manual and auto archive render the shared footer after terminal res
     const start = `\x1b]8;;claude-session:///${id}\x1b\\`
     const end = "\x1b]8;;\x1b\\"
     expect(actual.output).toContain(
-      `\x1b[90m${label}\x1b[0m\r\n${start}cl --resume \x1b[${color}m${id}\x1b[0m${end}\r\n\x1b[${color}mTítulo de prueba\x1b[0m`,
+      `\x1b[38;2;170;170;170m${label}\x1b[0m\r\n${start}cl --resume \x1b[${color}m${id}\x1b[0m${end}\r\n\x1b[${color}mTítulo de prueba\x1b[0m`,
     )
     expect(actual.output.indexOf(label)).toBeGreaterThan(
       actual.output.lastIndexOf("\x1b[?1049l"),
