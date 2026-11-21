@@ -173,7 +173,7 @@ test("archived exit prints the conversation in its Codex identity color after re
   const color = codexThreadColor("00000000-0000-0000-0000-000000000001")
   const title = `\x1b[${color}mTítulo de prueba\x1b[0m`
   expect(actual.result).toEqual({ exact: true, status: 143, childDead: true, cleanup: true })
-  expect(actual.output).toContain(`\x1b[90mAuto-archived.\x1b[0m\r\nco resume \x1b[${color}m00000000-0000-0000-0000-000000000001\x1b[0m\r\n${title}`)
+  expect(actual.output).toContain(`\x1b[38;2;170;170;170mAuto-archived.\x1b[0m\r\nco resume \x1b[${color}m00000000-0000-0000-0000-000000000001\x1b[0m\r\n${title}`)
   expect(actual.output.indexOf(title)).toBeGreaterThan(actual.output.lastIndexOf("\x1b[?1049l"))
   expect(actual.finish).toBeNull()
 })
@@ -188,11 +188,11 @@ test("a local Qwen exit offers the local resume alias", () => {
 
 test("manual archive prints Archived in the same gray and respects NO_COLOR", () => {
   const actual = runPTY("archive-title-manual", ["--yolo"])
-  expect(actual.output).toContain("\x1b[90mArchived.\x1b[0m\r\nco resume ")
+  expect(actual.output).toContain("\x1b[38;2;170;170;170mArchived.\x1b[0m\r\nco resume ")
   expect(actual.output).not.toContain("Auto-archived.")
   const plain = runPTY("archive-title-manual", ["--yolo"], { noColor: true })
   expect(plain.output).toContain("Archived.\r\nco resume ")
-  expect(plain.output).not.toContain("\x1b[90m")
+  expect(plain.output).not.toContain("\x1b[38;2;170;170;170m")
 })
 
 test("exit title ignores foreign process state and strips terminal controls from titles", () => {

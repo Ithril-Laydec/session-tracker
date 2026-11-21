@@ -82,7 +82,7 @@ def closed_summary(identity, arguments, adapter):
             title = f"\x1b[{color}m{title}\x1b[0m"
             session_id = f"\x1b[{color}m{session_id}\x1b[0m"
         archive_label = "Auto-archived." if state.get("autoArchived") is True else "Archived." if state.get("manualArchived") is True else ""
-        prefix = (f"\x1b[90m{archive_label}\x1b[0m\n" if colored else f"{archive_label}\n") if archive_label else ""
+        prefix = (f"\x1b[38;2;170;170;170m{archive_label}\x1b[0m\n" if colored else f"{archive_label}\n") if archive_label else ""
         command = adapter.resume_command(session_id, arguments)
         if os.environ.get("KITTY_WINDOW_ID") and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", resume_id):
             command = f"\x1b]8;;{adapter.PROTOCOL}:///{resume_id}\x1b\\{command}\x1b]8;;\x1b\\"
