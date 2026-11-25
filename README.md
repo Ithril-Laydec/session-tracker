@@ -589,6 +589,11 @@ conservan todas las intenciones `terminal=open`, incluidas las guardadas con
 `!keep`. Este filtro no cambia Polybar, Mod+p, los comandos de cierre ni
 `ws-restore`; las prioridades se calculan con el catálogo completo.
 
+En Claude, `/rename` no dispara ningún hook, así que el título guardado en el
+tracker puede quedarse atrás. Al listar, `st` lee el último `custom-title` del
+final del `.jsonl` principal de cada conversación y lo muestra si difiere; no
+reescribe la base ni afecta a Polybar, Mod+p ni `ws-restore`.
+
 La comprobación de vacío usa metadatos de `state_5.sqlite` y el índice paginado
 `thread_history_1.sqlite` adyacente. Sólo oculta si no hay elementos de historial
 y la proyección alcanza exactamente el tamaño del rollout; no lee sus textos

@@ -1,3 +1,4 @@
+import { closeSync, fstatSync, openSync, readSync } from "node:fs"
 import { open } from "node:fs/promises"
 import { record } from "../model"
 
@@ -36,6 +37,35 @@ export async function readClaudeTranscriptTitle(
   } catch {
     return
   }
+  return parseClaudeTitleMarkers(text, sessionID)
+}
+
+/** Same markers as readClaudeTranscriptTitle, read synchronously for st's catalog. */
+export function readClaudeTranscriptTitleSync(
+  path: string,
+  sessionID: string,
+  tailBytes = TITLE_TAIL_BYTES,
+): ClaudeTranscriptTitle | undefined {
+  let text: string
+  try {
+    const file = openSync(path, "r")
+    try {
+      const { size } = fstatSync(file)
+      const start = Math.max(0, size - tailBytes)
+      const buffer = Buffer.alloc(size - start)
+      readSync(file, buffer, 0, buffer.length, start)
+      text = buffer.toString("utf8")
+      if (start > 0) text = text.slice(text.indexOf("\n") + 1)
+    } finally {
+      closeSync(file)
+    }
+  } catch {
+    return
+  }
+  return parseClaudeTitleMarkers(text, sessionID)
+}
+
+function parseClaudeTitleMarkers(text: string, sessionID: string): ClaudeTranscriptTitle | undefined {
   let custom: string | undefined, ai: string | undefined
   for (const line of text.split("\n")) {
     // Skip parsing records that cannot be title markers.
