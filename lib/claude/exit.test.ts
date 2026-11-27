@@ -7,6 +7,7 @@ import { clientRuntimePaths, ensureRuntime, readRuntimeJSON, runtimeDirectory, w
 import type { ClientBinding } from "../process-binding"
 import { finishClaudeTerminal, type ClaudeExitPorts } from "./exit"
 import { defaultClaudeStorePath } from "./paths"
+import { claudeThreadColor } from "./thread-color"
 import { getEntry, listClaudeEntries, mutateClaude, putEntry, type ClaudeEntry } from "./store"
 
 const directories: string[] = []
@@ -40,14 +41,15 @@ async function fixture() {
     row: () => listClaudeEntries(store)[0]!, finish: () => finishClaudeTerminal(options) }
 }
 
-test("Claude clean exit closes the bound conversation without changing organization, recovery or native footer", async () => {
+test("Claude clean exit closes the bound conversation and stores the unarchived exit summary", async () => {
   const f = await fixture()
   await f.finish()
   expect(f.row()).toEqual({ ...f.original, terminal: "closed" })
   const runtime = await readRuntimeJSON(f.paths.state)
-  expect(runtime).toMatchObject({ sessionID: "root", binding, ended: true, closedExplicitly: true })
-  expect(runtime).not.toHaveProperty("exitTitle")
-  expect(runtime).not.toHaveProperty("exitColor")
+  expect(runtime).toMatchObject({ sessionID: "root", binding, ended: true, closedExplicitly: true,
+    exitTitle: "Root", exitColor: claudeThreadColor("root") })
+  expect(runtime).not.toHaveProperty("manualArchived")
+  expect(runtime).not.toHaveProperty("autoArchived")
   expect(await Bun.file(f.paths.snapshot).exists()).toBe(false)
   expect(await Bun.file(join(f.runtime, "catalog.changed")).exists()).toBe(true)
   await f.finish()

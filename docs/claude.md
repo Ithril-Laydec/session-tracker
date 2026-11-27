@@ -220,7 +220,8 @@ stable conversation accent used by the selector. In Kitty only the resume comman
 is an OSC 8 link to `claude-session:///<UUID>`; the ID is literal and retains its
 color. `NO_COLOR` disables color while retaining the link. Terminal controls in
 titles and state belonging to another process/boot are rejected or sanitized.
-Stash/keep retain the resume command and title without claiming an archive.
+Stash/keep and a normal exit (Ctrl+D, `/exit`) retain the resume command and
+title without claiming an archive.
 
 The shared bounded EOF filter replaces Claude's exact native resume hint only
 when its ID matches the verified summary, including its single leading line break.
@@ -233,7 +234,9 @@ Active TUI output streams unchanged.
 
 After a normal exit, `bin/claude-exit` verifies the departed process's boot ID,
 start ticks and runtime before saving closure. It preserves organization,
-priority, placement, `/keep`, and Claude's native exit footer. A failed save
+priority, placement and `/keep`, and stores the catalog title and color so the
+wrapper replaces Claude's native footer with the unlabeled summary. When another
+live process still owns the conversation, it keeps the native footer. A failed save
 produces a warning after terminal cleanup. This confirmation requires a launcher
 started after the update; hooks are loaded afresh on their next event.
 
