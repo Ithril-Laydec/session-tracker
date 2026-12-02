@@ -27,7 +27,11 @@ export interface ListingUIOptions extends ListingFilters {
   adjustPriority?: (directory: string, direction: "up" | "down", rows: readonly ListingRow[]) => Promise<void>
   loadActivity?: (sessionIDs: readonly string[]) => Promise<Record<string, number | null>>
 }
-export interface ListingSelection { client?: Client; sessionID: string; directory: string; moveDirectory?: true }
+export interface ListingSelection {
+  client?: Client; sessionID: string; directory: string; moveDirectory?: true
+  /** Claude only: start a new conversation that copies this one (--fork-session). */
+  fork?: { name?: string }
+}
 
 type UIEvent = { kind: "key"; key: UIKey } | { kind: "refresh" } | { kind: "rows"; rows: ListingRow[] }
   | { kind: "load-error"; error: unknown } | { kind: "fatal"; error: unknown } | { kind: "end" }
@@ -260,6 +264,13 @@ export async function runListingUI(options: ListingUIOptions): Promise<ListingSe
           }
           if (row && key === "o" && clientOf(row) === "claude") mutationError = "Claude no permite trasladar una conversación desde st; ábrela con Enter"
           else if (row) return { sessionID: row.sessionID, ...(row.client ? { client: row.client } : {}), directory: key === "o" ? options.cwd : row.directory, ...(key === "o" ? { moveDirectory: true as const } : {}) }
+        } else if (!searching && key === "f" && !priorityMode && !mutating) {
+          const row = filtered[selected]
+          if (row && clientOf(row) !== "claude") mutationError = "Sólo las conversaciones de Claude se pueden bifurcar con f"
+          else if (row) {
+            const title = row.title.replaceAll("\0", "").trim()
+            return { sessionID: row.sessionID, client: "claude", directory: row.directory, fork: title ? { name: `${title} (fork)` } : {} }
+          }
         } else if (key === "escape") {
           const returnToDirectory = !searching && !search && !priorityMode ? exactDirectory : undefined
           const leavePriorities = !searching && priorityMode

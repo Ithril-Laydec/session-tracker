@@ -376,6 +376,25 @@ describe("st interaction", () => {
     expect(app.keys.returned).toBe(true)
   })
 
+  test("f forks a Claude conversation and names the copy after its title", async () => {
+    const app = harness([row("claude-root", { client: "claude", title: "Plan" })])
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("f")
+    expect(await result).toEqual({ sessionID: "claude-root", client: "claude", directory: "/projects/one", fork: { name: "Plan (fork)" } })
+  })
+
+  test("f explains that only Claude conversations can be forked and keeps the selector usable", async () => {
+    const app = harness([row("root")])
+    const result = runListingUI(app.options)
+    await app.ready()
+    app.keys.send("f")
+    await app.frame((frame) => frame.includes("Sólo las conversaciones de Claude"))
+    expect(app.exited).toBe(0)
+    app.keys.send("enter")
+    expect(await result).toEqual({ sessionID: "root", directory: "/projects/one" })
+  })
+
   test("o resumes in current directory and a opens the all-project view from an empty list", async () => {
     const app = harness([row("other", { directory: "/projects/other" })])
     const result = runListingUI(app.options)

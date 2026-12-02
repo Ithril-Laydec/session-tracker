@@ -642,6 +642,10 @@ Teclas:
   desde el directorio actual sin tocar el catálogo: Codex ofrece usar el directorio
   actual y lo adopta (sirve también si el original ya no existe). En Claude muestra
   que el traslado no está soportado y permite continuar en el selector.
+- `f`: en Claude, bifurcar la conversación como el alias `fk`: abre en su directorio
+  `claude --resume ID --fork-session --name "<título> (fork)"`. La copia es una
+  conversación nueva desde que envías el primer mensaje; la original no cambia. En
+  OpenCode y Codex muestra que no está soportado y permite continuar en el selector.
 
 El wrapper restaura la terminal antes de lanzar `op --session ID` con el perfil
 personal o `codex-tracked resume --yolo ID`, según la conversación. Si la DB nativa

@@ -35,3 +35,10 @@ test("resume falls back to the nearest existing ancestor when the session direct
   expect(resumeDirectory("/home/u/projects/app/worktree-gone/sub", exists)).toBe("/home/u/projects/app")
   expect(resumeDirectory("/gone/entirely", exists)).toBe("/")
 })
+
+test("Claude fork resumes into a new conversation, named only when a name is known", () => {
+  expect(resumeCommand({ client: "claude", sessionID: "abc", fork: { name: "Plan (fork)" } }))
+    .toEqual(["claude-tracked", "--dangerously-skip-permissions", "--resume", "abc", "--fork-session", "--name", "Plan (fork)"])
+  expect(resumeCommand({ client: "claude", sessionID: "abc", fork: {} }))
+    .toEqual(["claude-tracked", "--dangerously-skip-permissions", "--resume", "abc", "--fork-session"])
+})

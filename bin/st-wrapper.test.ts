@@ -198,6 +198,28 @@ describe("st shell handoff", () => {
     expect(resumed.launch[0]).toBe(f.project)
   })
 
+  test("Claude fork handoff starts a named copy of the conversation", async () => {
+    const f = await fixture()
+    const id = "7d24ff4d-1f09-4d6a-9b73-151ad1159c5e"
+    const claude = { SESSION_TRACKER_CLAUDE_LAUNCHER: f.launcher }
+    const named = await f.result(f.spawn(`${id}\0${f.project}\0claude\0\0\0\0Plan (fork)\0`, [], claude))
+    expect(named.exitCode).toBe(0)
+    expect(named.launch[0]).toBe(f.project)
+    expect(named.launch.slice(3)).toEqual(["--dangerously-skip-permissions", "--resume", id, "--fork-session", "--name", "Plan (fork)"])
+    const untitled = await f.result(f.spawn(`${id}\0${f.project}\0claude\0\0\0\0\0`, [], claude))
+    expect(untitled.exitCode).toBe(0)
+    expect(untitled.launch.slice(3)).toEqual(["--dangerously-skip-permissions", "--resume", id, "--fork-session"])
+  })
+
+  test("fork data for another client or with a background job cannot launch", async () => {
+    const f = await fixture()
+    for (const data of [`ses_1\0${f.project}\0codex\0\0\0\0x\0`, `ses_1\0${f.project}\0claude\0\0\0job\0x\0`]) {
+      const output = await f.result(f.spawn(data, [], { SESSION_TRACKER_CLAUDE_LAUNCHER: f.launcher, SESSION_TRACKER_CODEX_LAUNCHER: f.launcher }))
+      expect(output.exitCode).toBe(1)
+      expect(output.launch).toEqual([])
+    }
+  })
+
   test("attach data for another client or with an unsafe job cannot launch", async () => {
     const f = await fixture()
     for (const data of [`ses_1\0${f.project}\0codex\0\0\0job\0`, `ses_1\0${f.project}\0claude\0\0\0a b\0`, `ses_1\0${f.project}\0claude\0\0\0\0`]) {

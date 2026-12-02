@@ -6,11 +6,15 @@ import { dirname, resolve } from "node:path"
 import { defaultCodexDatabasePath } from "./codex/paths"
 
 /** Literal argv shared by consumers; cwd and client environment belong to the launcher. */
-export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRow, "localProvider" | "localModel">> & { attach?: string }): string[] {
+export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRow, "localProvider" | "localModel">> & { attach?: string; fork?: { name?: string } }): string[] {
   if (!/^[a-zA-Z0-9_-]+$/.test(reference.sessionID)) throw new Error("Identificador de conversación no válido")
   if (clientOf(reference) === "claude" && reference.attach !== undefined) {
     if (!/^[a-zA-Z0-9_-]+$/.test(reference.attach)) throw new Error("Identificador de sesión en segundo plano no válido")
     return ["claude-tracked", "attach", reference.attach]
+  }
+  if (clientOf(reference) === "claude" && reference.fork) {
+    const name = reference.fork.name ? ["--name", reference.fork.name] : []
+    return ["claude-tracked", "--dangerously-skip-permissions", "--resume", reference.sessionID, "--fork-session", ...name]
   }
   if (clientOf(reference) === "claude") return ["claude-tracked", "--dangerously-skip-permissions", "--resume", reference.sessionID]
   if (clientOf(reference) !== "codex") return ["op", "--session", reference.sessionID]

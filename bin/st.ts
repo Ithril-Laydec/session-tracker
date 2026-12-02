@@ -48,7 +48,7 @@ Opciones:
 Teclas: ↑/↓ o j/k · g/G primero/último · / buscar palabras · Esc limpiar búsqueda
         Enter termina la búsqueda; fuera de ella abre directamente
         Tab cambia organización · p prioridades por directorio · Alt+↑/↓ o Alt+k/j ajusta ±1
-        a todos/actual · r refrescar · o trasladar y abrir aquí · q o Ctrl+C salir
+        a todos/actual · r refrescar · o trasladar y abrir aquí · f bifurcar (Claude) · q o Ctrl+C salir
 
 Organización: open → archived → stash → open. Terminal: ● abierta (azul claro).
 Actividad: ▶ trabajando / ■ parada / ? pregunta o aprobación pendiente.
@@ -277,7 +277,8 @@ export async function main(args: string[]): Promise<void> {
   let attach: string | undefined
   if (clientOf(selected) === "claude") {
     assertClaudeResumeStore(options.claudeStorePath!)
-    attach = claudeAttachTarget(listClaudeEntries(options.claudeStorePath!).find((row) => row.sessionID === selected.sessionID))
+    // A fork starts a new conversation, so a background owner of the original is irrelevant.
+    if (!selected.fork) attach = claudeAttachTarget(listClaudeEntries(options.claudeStorePath!).find((row) => row.sessionID === selected.sessionID))
   }
   const command = resumeCommand({ ...selected, localProvider: native?.localProvider, localModel: native?.localModel, attach })
   // Codex owns its cwd: resuming from here makes it offer the current directory, so no catalog move is needed.
@@ -294,7 +295,10 @@ export async function main(args: string[]): Promise<void> {
   const directory = selected.moveDirectory ? selected.directory : resumeDirectory(selected.directory)
   if (options.launchFile) {
     if (!/^[a-zA-Z0-9_-]+$/.test(selected.sessionID) || directory.includes("\0")) throw new Error("Datos de sesión no válidos")
-    await writeFile(options.launchFile, `${selected.sessionID}\0${directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0${attach ? `${attach}\0` : ""}`, { mode: 0o600 })
+    if (selected.fork?.name?.includes("\0")) throw new Error("Datos de sesión no válidos")
+    // Seven fields mark a fork: an empty background job followed by the copy's name.
+    const tail = selected.fork ? `\0${selected.fork.name ?? ""}\0` : attach ? `${attach}\0` : ""
+    await writeFile(options.launchFile, `${selected.sessionID}\0${directory}\0${clientOf(selected)}\0${native?.localProvider ?? ""}\0${native?.localModel ?? ""}\0${tail}`, { mode: 0o600 })
   } else {
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
     const invocation = `${clientOf(selected) === "opencode" ? "OC_PROFILE=personal " : ""}${command.map(quote).join(" ")}`

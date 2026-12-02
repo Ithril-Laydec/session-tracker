@@ -65,7 +65,7 @@ if [[ ! -s "$LAUNCH_FILE" ]]; then exit 0; fi
 mapfile -d '' -t LAUNCH_FIELDS < "$LAUNCH_FILE"
 # mapfile accepts a final unterminated field, so validate the last byte as well.
 LAST_BYTE="$(tail -c 1 -- "$LAUNCH_FILE" | od -An -tu1 | tr -d '[:space:]')"
-if [[ ( ${#LAUNCH_FIELDS[@]} -ne 2 && ${#LAUNCH_FIELDS[@]} -ne 3 && ${#LAUNCH_FIELDS[@]} -ne 5 && ${#LAUNCH_FIELDS[@]} -ne 6 ) || "$LAST_BYTE" != 0 ||
+if [[ ( ${#LAUNCH_FIELDS[@]} -ne 2 && ${#LAUNCH_FIELDS[@]} -ne 3 && ${#LAUNCH_FIELDS[@]} -ne 5 && ${#LAUNCH_FIELDS[@]} -ne 6 && ${#LAUNCH_FIELDS[@]} -ne 7 ) || "$LAST_BYTE" != 0 ||
       ! "${LAUNCH_FIELDS[0]}" =~ ^[a-zA-Z0-9_-]+$ ||
       "${LAUNCH_FIELDS[1]}" != /* || ! -d "${LAUNCH_FIELDS[1]}" ||
       ( "${LAUNCH_FIELDS[2]-opencode}" != opencode && "${LAUNCH_FIELDS[2]-opencode}" != codex && "${LAUNCH_FIELDS[2]-opencode}" != claude ) ]]; then
@@ -80,6 +80,16 @@ LOCAL_PROVIDER="${LAUNCH_FIELDS[3]-}"
 LOCAL_MODEL="${LAUNCH_FIELDS[4]-}"
 # A Claude conversation still owned by its background daemon is attached, not resumed.
 ATTACH_JOB="${LAUNCH_FIELDS[5]-}"
+# Seven fields fork a Claude conversation: empty job, then the copy's name (may be empty).
+FORK=""
+FORK_NAME="${LAUNCH_FIELDS[6]-}"
+if [[ ${#LAUNCH_FIELDS[@]} -eq 7 ]]; then
+  if [[ "$CLIENT" != claude || -n "$ATTACH_JOB" ]]; then
+    printf 'st: invalid fork data\n' >&2
+    exit 1
+  fi
+  FORK=1
+fi
 if [[ ${#LAUNCH_FIELDS[@]} -eq 6 && ( "$CLIENT" != claude || ! "$ATTACH_JOB" =~ ^[a-zA-Z0-9_-]+$ ) ]]; then
   printf 'st: invalid attach data\n' >&2
   exit 1
@@ -94,7 +104,11 @@ fi
 cd -- "$SESSION_DIRECTORY"
 unlink -- "$LAUNCH_FILE"
 
-if [[ "$CLIENT" == claude && -n "$ATTACH_JOB" ]]; then
+if [[ -n "$FORK" ]]; then
+  FORK_ARGS=(--fork-session)
+  if [[ -n "$FORK_NAME" ]]; then FORK_ARGS+=(--name "$FORK_NAME"); fi
+  run_child "${SESSION_TRACKER_CLAUDE_LAUNCHER:-$SCRIPT_DIR/claude-tracked}" --dangerously-skip-permissions --resume "$SESSION_ID" "${FORK_ARGS[@]}"
+elif [[ "$CLIENT" == claude && -n "$ATTACH_JOB" ]]; then
   run_child "${SESSION_TRACKER_CLAUDE_LAUNCHER:-$SCRIPT_DIR/claude-tracked}" attach "$ATTACH_JOB"
 elif [[ "$CLIENT" == claude ]]; then
   run_child "${SESSION_TRACKER_CLAUDE_LAUNCHER:-$SCRIPT_DIR/claude-tracked}" --dangerously-skip-permissions --resume "$SESSION_ID"
