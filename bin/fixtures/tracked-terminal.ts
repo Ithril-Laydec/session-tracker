@@ -1,10 +1,22 @@
 import { afterEach, expect } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { spawnSync } from "node:child_process"
 const directories: string[] = []
-afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }) })
+/** Every process a fixture starts inherits its private XDG_RUNTIME_DIR, whatever its parent.
+ * A test that fails or times out kills the harness before its own cleanup runs; without this
+ * the wrapper and a client that ignores SIGTERM survive and later hold the login session. */
+export function killFixtureProcesses(home: string) {
+  const marker = `XDG_RUNTIME_DIR=${join(home, "runtime")}`
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue
+    try {
+      if (readFileSync(`/proc/${entry}/environ`, "utf8").split("\0").includes(marker)) process.kill(Number(entry), "SIGKILL")
+    } catch { /* Gone already, or another user's process. */ }
+  }
+}
+afterEach(() => { for (const path of directories.splice(0)) { killFixtureProcesses(path); rmSync(path, { recursive: true, force: true }) } })
 export function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false, kittyLinks = false, client = "codex" } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, `${client}-tracked`)
@@ -240,6 +252,8 @@ finally:
   const result = spawnSync("python3", ["-c", harness, f.launcher, JSON.stringify(args)], {
     env: { TRACKER_SIGNAL_GRACE_SECONDS: "0.3", ...f.env, TRACKER_TEST_MODE: mode }, encoding: "utf8", timeout: options.hangingExitHelper ? 14000 : 8000,
   })
+  // Here as well as in afterEach: a test that times out may never reach its hooks.
+  killFixtureProcesses(f.home)
   expect(result.status).toBe(0)
   if (result.status !== 0) throw new Error(result.stderr)
   return { ...JSON.parse(result.stdout), args: JSON.parse(readFileSync(f.env.TRACKER_TEST_ARGUMENTS, "utf8")),
