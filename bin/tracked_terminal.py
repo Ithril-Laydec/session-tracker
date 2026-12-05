@@ -16,6 +16,15 @@ import time
 import tty
 
 
+def signal_grace_seconds():
+    """Seconds a client gets to leave after SIGTERM or SIGHUP before it is killed."""
+    try:
+        value = float(os.environ.get("TRACKER_SIGNAL_GRACE_SECONDS", "5"))
+    except ValueError:
+        return 5.0
+    return value if value > 0 else 5.0
+
+
 def stop_helper(observer):
     if observer is None:
         return
@@ -282,16 +291,31 @@ def run_client(adapter, wrapper):
     identity = None
     status = None
     pending_signal = None
+    deadline = None
     relay = OutputRelay(adapter.ExitOutput)
 
+    def kill_unresponsive():
+        if child is not None and child.poll() is None:
+            try:
+                child.kill()
+            except ProcessLookupError:
+                pass
+
     def forward(signum, _frame):
-        nonlocal pending_signal
+        nonlocal pending_signal, deadline
         pending_signal = signum
         if child is not None and child.poll() is None:
             try:
                 child.send_signal(signum)
             except ProcessLookupError:
                 pass
+            # A client that ignores the request would hold this wrapper, and with it the
+            # whole login session, until systemd's stop timeout (98 s reboot, 5/12/2026).
+            # Its conversation is already on disk, so killing it loses nothing.
+            if signum != signal.SIGINT and deadline is None:
+                deadline = threading.Timer(signal_grace_seconds(), kill_unresponsive)
+                deadline.daemon = True
+                deadline.start()
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
@@ -318,6 +342,8 @@ def run_client(adapter, wrapper):
         print(f"No se pudo iniciar {adapter.LABEL}", file=sys.stderr)
         return 127
     finally:
+        if deadline is not None:
+            deadline.cancel()
         stop_helper(observer)
         relay.stop()
         # Finalize first to obtain the latest title of a normal exit. Explicit

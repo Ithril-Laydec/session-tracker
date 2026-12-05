@@ -258,3 +258,10 @@ test("Claude native override and desktop fallback work without a login shell", (
     ).toEqual(args)
   }
 })
+
+test("Claude wrapper kills a client that ignores the shutdown signal instead of waiting forever", () => {
+  const actual = runPTY("ignore-signal", [], options)
+  expect(actual.result.childDead).toBe(true)
+  expect(actual.result.cleanup).toBe(true)
+  expect(actual.finish).toBe(null)
+})

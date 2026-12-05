@@ -26,6 +26,8 @@ os.write(1,b'\\x1b[?1049h\\x1b[?2004h\\x1b[>1u')
 if mode=='nested-keyboard': os.write(1,b'\\x1b[>31u'*4)
 if mode=='external-zero':
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP): signal.signal(sig,lambda *_: sys.exit(0))
+if mode=='ignore-signal':
+    for sig in (signal.SIGTERM,signal.SIGHUP): signal.signal(sig,signal.SIG_IGN)
 with open(os.environ['TRACKER_TEST_READY'],'w') as f: f.write(str(os.getpid()))
 if mode.startswith(('archive-title','normal-title')):
     from pathlib import Path
@@ -64,7 +66,7 @@ if mode.startswith('queued-input'):
     if mode=='queued-input-signal': os.kill(os.getpid(),signal.SIGTERM)
 if mode=='signal': os.kill(os.getpid(),signal.SIGTERM)
 if mode=='crash': os.kill(os.getpid(),signal.SIGKILL)
-if mode=='external-zero':
+if mode in ('external-zero','ignore-signal'):
     while True: time.sleep(.05)
 if mode=='ctrl-d':
     if os.read(0,1)!=b'\\x04': sys.exit(23)
@@ -169,7 +171,7 @@ try:
    os.write(master,b'\\x1b[1;1R');cursor_replied=True
   if os.environ['TRACKER_TEST_MODE'].startswith('queued-input') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    os.write(master,b'\\x1b[0;133:3u');sent=True
-  if os.environ['TRACKER_TEST_MODE']=='external-zero' and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
+  if os.environ['TRACKER_TEST_MODE'] in ('external-zero','ignore-signal') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    p.send_signal(signal.SIGTERM);sent=True
   if os.environ['TRACKER_TEST_MODE'] in ('ctrl-d','ctrl-c') and os.path.exists(os.environ['TRACKER_TEST_READY']) and not sent:
    os.write(master,b'\\x04' if os.environ['TRACKER_TEST_MODE']=='ctrl-d' else b'\\x03');sent=True
@@ -236,7 +238,7 @@ finally:
  os.close(master);os.close(slave)
 `
   const result = spawnSync("python3", ["-c", harness, f.launcher, JSON.stringify(args)], {
-    env: { ...f.env, TRACKER_TEST_MODE: mode }, encoding: "utf8", timeout: options.hangingExitHelper ? 14000 : 8000,
+    env: { TRACKER_SIGNAL_GRACE_SECONDS: "0.3", ...f.env, TRACKER_TEST_MODE: mode }, encoding: "utf8", timeout: options.hangingExitHelper ? 14000 : 8000,
   })
   expect(result.status).toBe(0)
   if (result.status !== 0) throw new Error(result.stderr)

@@ -265,3 +265,10 @@ assert b''.join(chunks)==end+b'editor or shell output\\n'
   expect(result.stderr).toBe("")
   expect(result.status).toBe(0)
 })
+
+test("Codex wrapper kills a client that ignores the shutdown signal instead of waiting forever", () => {
+  const actual = runPTY("ignore-signal")
+  expect(actual.result.childDead).toBe(true)
+  expect(actual.result.cleanup).toBe(true)
+  expect(actual.finish).toBe(null)
+})
