@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { spawnSync } from "node:child_process"
-import { fixture, runPTY } from "./fixtures/tracked-terminal"
+import { cleanFixtures, fixture, runPTY } from "./fixtures/tracked-terminal"
+
+afterEach(cleanFixtures)
 import { claudeThreadColor } from "../lib/claude/thread-color"
 
 const id = "00000000-0000-0000-0000-000000000001"

@@ -1,4 +1,4 @@
-import { afterEach, expect } from "bun:test"
+import { expect } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -16,7 +16,9 @@ export function killFixtureProcesses(home: string) {
     } catch { /* Gone already, or another user's process. */ }
   }
 }
-afterEach(() => { for (const path of directories.splice(0)) { killFixtureProcesses(path); rmSync(path, { recursive: true, force: true }) } })
+/** Bun loads this module once per run, so a hook registered here would only cover the first
+ * test file that imports it: every test file registers `afterEach(cleanFixtures)` itself. */
+export function cleanFixtures() { for (const path of directories.splice(0)) { killFixtureProcesses(path); rmSync(path, { recursive: true, force: true }) } }
 export function fixture({ missingHelper = false, hangingHelper = false, missingExitHelper = false, failingExitHelper = false, hangingExitHelper = false, noColor = false, kittyLinks = false, client = "codex" } = {}) {
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, `${client}-tracked`)

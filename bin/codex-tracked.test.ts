@@ -1,5 +1,7 @@
-import { fixture, runPTY } from "./fixtures/tracked-terminal"
-import { expect, test } from "bun:test"
+import { cleanFixtures, fixture, runPTY } from "./fixtures/tracked-terminal"
+
+afterEach(cleanFixtures)
+import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { spawnSync } from "node:child_process"
