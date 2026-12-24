@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path"
 import { defaultCodexDatabasePath } from "./codex/paths"
 
 /** Literal argv shared by consumers; cwd and client environment belong to the launcher. */
-export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRow, "localProvider" | "localModel">> & { attach?: string; fork?: { name?: string } }): string[] {
+export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRow, "localProvider" | "localModel">> & { attach?: string; fork?: { name?: string }; prompt?: string }): string[] {
   if (!/^[a-zA-Z0-9_-]+$/.test(reference.sessionID)) throw new Error("Identificador de conversación no válido")
   if (clientOf(reference) === "claude" && reference.attach !== undefined) {
     if (!/^[a-zA-Z0-9_-]+$/.test(reference.attach)) throw new Error("Identificador de sesión en segundo plano no válido")
@@ -16,7 +16,9 @@ export function resumeCommand(reference: SessionRef & Partial<Pick<RootCatalogRo
     const name = reference.fork.name ? ["--name", reference.fork.name] : []
     return ["claude-tracked", "--dangerously-skip-permissions", "--resume", reference.sessionID, "--fork-session", ...name]
   }
-  if (clientOf(reference) === "claude") return ["claude-tracked", "--dangerously-skip-permissions", "--resume", reference.sessionID]
+  if (clientOf(reference) === "claude") return ["claude-tracked", "--dangerously-skip-permissions", "--resume", reference.sessionID,
+    // After "--", Claude sends it as the next message as soon as the conversation opens.
+    ...(reference.prompt ? ["--", reference.prompt] : [])]
   if (clientOf(reference) !== "codex") return ["op", "--session", reference.sessionID]
   if (reference.localProvider) {
     if (!reference.localModel || !/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]*$/.test(reference.localModel)) {
