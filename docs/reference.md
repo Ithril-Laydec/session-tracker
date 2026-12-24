@@ -8,7 +8,7 @@ plugin **2.1.0**. Esto no implica compatibilidad con el nuevo motor OpenCode 2.
 No requiere un daemon permanente de tracking ni una segunda base de conversaciones.
 Está conectado a `op`, `gen`, `codex-tracked` y al módulo `i3-d9` de Polybar.
 
-El código vive en la raíz del repositorio `opencode-session-tracker`, integrado
+El código vive en la raíz del repositorio `session-tracker`, integrado
 en dotfiles bajo `ai/opencode-plugins/session-tracker`. La implementación anterior,
 el reconciliador y su base de datos independiente ya no forman parte del plugin.
 La clave `ithril.session-tracker-v2` y el directorio runtime

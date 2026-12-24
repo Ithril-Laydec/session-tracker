@@ -52,7 +52,7 @@ Prompts and answers are not copied into the tracker.
 Requires Linux, [Bun](https://bun.sh) 1.3.14 or later and Python 3.9 or later.
 
 ```sh
-git clone https://github.com/Ithril-Laydec/opencode-session-tracker.git session-tracker
+git clone https://github.com/Ithril-Laydec/session-tracker.git
 cd session-tracker
 bun install --frozen-lockfile
 ```
