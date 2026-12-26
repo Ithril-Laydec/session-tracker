@@ -23,7 +23,7 @@ export function fixture({ missingHelper = false, hangingHelper = false, missingE
   const home = mkdtempSync(join(tmpdir(), "tracker-codex-launcher-")); directories.push(home)
   const localLauncher = join(home, `${client}-tracked`)
   writeFileSync(localLauncher, readFileSync(resolve(import.meta.dir, "..", `${client}-tracked`)), { mode: 0o700 })
-  for (const module of ["tracked_terminal.py", "codex_terminal.py", "claude_terminal.py"]) writeFileSync(join(home, module), readFileSync(resolve(import.meta.dir, "..", module)))
+  for (const module of ["tracked_terminal.py", "codex_terminal.py", "claude_terminal.py", "claude_trust.py"]) writeFileSync(join(home, module), readFileSync(resolve(import.meta.dir, "..", module)))
   const native = join(home, client)
   writeFileSync(native, `#!/usr/bin/env python3
 import os, sys, json, tty, signal, time, select

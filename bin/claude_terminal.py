@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import re
 import sys
+from claude_trust import trust_current_folder
 from tracked_terminal import BoundedExitOutput, native_binary, command_path, run_client, finish_tracking
 
 class ExitOutput(BoundedExitOutput):
@@ -70,6 +71,7 @@ def prepare_environment(wrapper):
     # En bypass, deja ejecutar `rm` peligrosos sin preguntar. Claude Code la
     # ignora en el `env` de settings.json: tiene que llegar por el entorno.
     os.environ.setdefault("CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS", "1")
+    trust_current_folder()
 def prepare_arguments(arguments): return arguments
 # SessionStart registers the principal; the wrapper confirms its clean departure.
 def observe(mode, child): return None

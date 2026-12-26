@@ -46,6 +46,18 @@ prompt, and the next hook picks it up. A custom title is never replaced by an
 AI one, even after a large turn pushes the custom marker out of the tail. Older
 sessions update on their next hook, for example after a resume.
 
+## Trusted folders
+
+Claude Code asks "Trust this folder?" once per Git repository, even below a
+folder already trusted. To answer beforehand, list the folders whose
+repositories you trust, one per line, in
+`${XDG_CONFIG_HOME:-~/.config}/session-tracker/claude-trusted-roots`. The launcher
+then sets the documented `projects[path].hasTrustDialogAccepted` mark in
+`.claude.json` for the repository being opened (the main checkout for a
+worktree), under Claude's own file lock. Without that file nothing changes.
+`/` and the home directory are ignored. Any repository cloned there can run its
+hooks and settings as soon as Claude opens it.
+
 ## State and commands
 
 - `SessionStart` records an open terminal while preserving organization.
